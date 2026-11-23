@@ -33,7 +33,7 @@ Every server message uses the same envelope:
 |---|---|
 | `{"type":"subscribe","topics":["predictions","samples:S1"]}` | Add topics. Unknown topic prefixes are ignored. The server answers `subscribed` with the full topic list |
 | `{"type":"unsubscribe","topics":["samples:S1"]}` | Remove topics. The server answers `subscribed` |
-| `{"type":"heartbeat"}` | Keeps the control session alive. The frontend sends one every second |
+| `{"type":"heartbeat"}` | Keeps the control session alive. The frontend sends one every second and also answers server messages with one (at most every 0.9 s), because browsers slow timers in background tabs but still deliver socket messages |
 | `{"type":"estop"}` | Emergency Stop fast path (same effect as `POST /api/control/emergency-stop`) |
 | `{"type":"ping"}` | Server answers `pong` |
 

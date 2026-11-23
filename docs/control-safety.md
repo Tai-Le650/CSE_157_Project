@@ -29,7 +29,7 @@ The executor thread checks the gate (`control/gate.py`) **immediately before eve
 | Action not on the allowlist | `action_not_allowlisted` |
 | Idle label | `idle_never_acts` |
 | Same detection already acted on | `repeat_detection` |
-| Cooldown not over | `cooldown` |
+| Cooldown not over, measured between the moments the gestures happened (not when they reached the PC; 50 ms tolerance) | `cooldown` |
 | Sound activation required but not active | `sound_activation_inactive` |
 
 Every outcome (executed, simulated, blocked with reason) is published on the `actions` topic, shown under **Recent action outcomes**, and logged.
@@ -56,7 +56,7 @@ Ways to trigger it:
 - a **system-wide hotkey**, default **Ctrl+Alt+Backspace**, registered with Win32 `RegisterHotKey` **only while armed** (configurable in Settings; the status is shown, for example if another program already owns the combination);
 - PyAutoGUI's **fail-safe**: if the mouse pointer is in a screen corner when an action is about to run, PyAutoGUI refuses it and the app latches the Emergency Stop.
 
-Effect: PC control disarms, every pending action is cleared, and the arm generation changes so anything already queued is refused. The stop stays **latched** until you press Reset, and Reset does not re-arm. Acquisition, recording and recognition keep running.
+Effect: PC control disarms, every pending action is cleared, and the arm generation changes so anything already queued is refused. The stop stays **latched** until you press Reset, and Reset does not re-arm. Acquisition, recording and recognition keep running. A stop that arrives by several paths at once (the button uses the WebSocket and REST) is logged once.
 
 ## Automatic disarm
 
@@ -73,11 +73,15 @@ Effect: PC control disarms, every pending action is cleared, and the arm generat
 | Unexpected executor error | `executor_error` |
 | Backend shutdown | `shutdown` |
 
-Reconnecting a sensor (manually or with auto-reconnect) never re-arms.
+Reconnecting a sensor (manually or with auto-reconnect) never re-arms. With auto-reconnect on (the default), Live Recognition keeps running through a USB drop and resumes by itself once the board is back; it starts afresh and waits for an idle window before the next detection.
+
+When control disarms for any reason other than your own Disarm or an Emergency Stop pressed in the tab, the tab shows a toast with the reason, its title changes to **⚠ DISARMED**, and Windows shows a notification if you allowed notifications when arming. While armed, the tab title starts with **● ARMED**. This matters because you normally work in another window or tab while the app tab is in the background.
+
+The arming tab answers every server message with a heartbeat as well as sending one each second. Browsers slow background-tab timers (Chrome to once a minute after five minutes hidden) but still deliver socket messages, so control stays armed while you use another tab. A tab the browser discards or freezes (Memory Saver, sleeping tabs) still disarms; exclude `127.0.0.1` from those features if you see `control_session_heartbeat_lost`.
 
 ## Executors
 
-- `PyAutoGuiBackend` performs real input, with PyAutoGUI's fail-safe on. It is created only outside Demo Mode.
+- `PyAutoGuiBackend` performs real input, with PyAutoGUI's fail-safe on. It is created only outside Demo Mode, when arming, so the first action is not delayed. On Windows, key and hotkey actions are sent with `SendInput` (`control/keyboard_win.py`): each key carries its hardware scan code, arrows and other navigation and media keys carry the extended-key flag, and each key is held for about 15 ms so modifiers are seen as held. PyAutoGUI's own `keybd_event` sends scan code 0 with no extended flag and no hold, which some programs ignore. Modifiers are always released, even if sending fails. Clicks, scrolling and cursor moves still use PyAutoGUI.
 - `SimulatedBackend` performs nothing and records what would have happened (for example "would press Ctrl+Tab"). Demo Mode always uses it.
 - The tests use a recording fake and check that Demo Mode never constructs the real backend.
 
@@ -88,7 +92,7 @@ Reconnecting a sensor (manually or with auto-reconnect) never re-arms.
 | Browser navigation (suggested) | `swipe_left` → Ctrl+Shift+Tab (previous tab), `swipe_right` → Ctrl+Tab (next tab), `wrist_rotation` → scroll down 3 notches | Every entry starts **disabled**. Review and enable the ones you want |
 | Legacy CLI (preserved) | `swipe_left` → Left, `swipe_right` → Right, `flick_up` → Space | Exact copy of `src/control.py`, read-only. Duplicate it to change anything (copies start disabled) |
 
-Each mapping has a **Test** button that describes the action without sending anything to the OS.
+Each mapping has a **Test** button that describes the action without sending anything to the OS. While armed, **Send for real (3 s)** counts down so you can click into the target window or tab, then sends the action once through the same gate as a gesture (`POST /api/control/test-action`). Use it to check that a shortcut works in a particular app before relying on the gesture.
 
 ## Limits
 

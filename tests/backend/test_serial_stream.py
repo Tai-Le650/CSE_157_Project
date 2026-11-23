@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 import serial
 from fastapi.testclient import TestClient
 
-from conftest import BASE_URL, Api, wait_for
+from conftest import BASE_URL, Api, FlakyPorts, wait_for
 
 DT = 9615
 
@@ -95,6 +97,7 @@ def test_port_in_use_and_missing_are_reported(loop_api):
 
 
 def test_unplug_is_detected_and_reconnect_works(loop_api):
+    loop_api.patch("/api/settings", {"values": {"acquisition": {"auto_reconnect": False}}})
     events = []
     loop_api.container.sensors.add_listener(lambda event, sid, data: events.append((event, sid)))
     port = connect(loop_api)
@@ -145,3 +148,46 @@ def test_buffer_export_csv(loop_api):
     rows = response.text.strip().splitlines()
     assert rows[0] == "t_us,ax,ay,az,gx,gy,gz,host_rx_ns"
     assert len(rows) >= 100
+
+
+@pytest.fixture
+def flaky_api(app_factory):
+    ports = FlakyPorts()
+    app = app_factory(serial_opener=ports, reconnect_delay_s=0.05, reconnect_max_delay_s=0.05)
+    with TestClient(app, base_url=BASE_URL) as client:
+        api = Api(client)
+        api.ports = ports
+        yield api
+
+
+def stream_first_port(api):
+    api.post("/api/sensors", {"sensor_id": "S1", "port": "COM5"})
+    port = wait_for(lambda: api.ports.ports and api.ports.ports[0])
+    port.write(lines(n=50))
+    wait_for(lambda: api.get("/api/sensors/S1").json()["status"] == "streaming")
+    return port
+
+
+def test_usb_drop_is_reported_as_a_disconnect_not_a_busy_port(flaky_api):
+    flaky_api.patch("/api/settings", {"values": {"acquisition": {"auto_reconnect": False}}})
+    stream_first_port(flaky_api).drop()
+    state = wait_for(lambda: (s := flaky_api.get("/api/sensors/S1").json())["status"] == "disconnected" and s)
+    assert state["error"]["code"] == "device_disconnected"
+    assert "USB" in state["error"]["hint"] and "Serial Monitor" not in state["error"]["hint"]
+    time.sleep(0.3)
+    assert len(flaky_api.ports.ports) == 1
+
+
+def test_auto_reconnect_keeps_retrying_until_the_port_returns(flaky_api):
+    sessions = flaky_api.container.sensors.sessions
+    events = []
+    flaky_api.container.sensors.add_listener(lambda event, sid, data: events.append((event, sessions[sid].status)))
+    stream_first_port(flaky_api).drop()
+    second = wait_for(lambda: len(flaky_api.ports.ports) == 2 and flaky_api.ports.ports[1], timeout=5)
+    assert flaky_api.ports.failed_opens == 3
+    assert [status for event, status in events if event in ("lost", "open_failed")] == ["reconnecting"] * 4
+    second.write(lines(start=5_000_000, n=50))
+    state = wait_for(lambda: (s := flaky_api.get("/api/sensors/S1").json())["status"] == "streaming" and s)
+    assert state["reconnecting"] is False and state["error"] is None
+    assert state["totals"]["disconnects"] == 1
+    assert ("connected", "waiting_for_data") in events

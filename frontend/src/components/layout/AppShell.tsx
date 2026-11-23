@@ -1,6 +1,7 @@
 import { Outlet } from 'react-router'
 import { FlaskConical, ShieldAlert, WifiOff } from 'lucide-react'
 import { useAppState } from '@/hooks/useAppState'
+import { useControlAlerts } from '@/hooks/useControlAlerts'
 import { useHosted, useSessionError } from '@/hooks/useSessionInfo'
 import { HostedBanner } from './HostedBanner'
 import { Sidebar } from './Sidebar'
@@ -49,6 +50,7 @@ function Banners() {
 }
 
 export function AppShell() {
+  useControlAlerts()
   return (
     <div className="flex min-h-screen bg-background">
       <Sidebar />

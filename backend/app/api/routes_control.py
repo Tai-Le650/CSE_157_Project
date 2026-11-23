@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from fastapi import APIRouter
+from pydantic import ValidationError
 
-from ..control.actions import allowlist_description
-from ..schemas.control import ArmRequest, DisarmRequest, EmergencyStopRequest
+from ..control.actions import allowlist_description, describe_action, parse_gesture_action
+from ..schemas.control import ArmRequest, DisarmRequest, EmergencyStopRequest, TestActionRequest
 from .deps import Container
+from .errors import AppError, conflict
 
 router = APIRouter(prefix="/api/control", tags=["control"])
 
@@ -37,3 +39,15 @@ def emergency_stop(body: EmergencyStopRequest, c: Container) -> dict:
 @router.post("/reset", summary="Reset the Emergency Stop latch (does not re-arm)")
 def reset(c: Container) -> dict:
     return c.control.reset_estop()
+
+
+@router.post("/test-action", summary="Send one mapped action now, to check that it works in the target window", description="Only while armed. The action passes the same safety gate as a recognised gesture (Emergency Stop, heartbeat, allowlist); the result appears in the action history.")
+def test_action(body: TestActionRequest, c: Container) -> dict:
+    try:
+        action = parse_gesture_action(body.action)
+    except ValidationError:
+        raise AppError("action_not_allowed", "That action is not on the allowlist", 422)
+    if not c.control.armed:
+        raise conflict("not_armed", "Arm PC control first; a test action goes through the same safety gate as a gesture")
+    outcome = c.control.submit(body.label or "test", action, None, source="test")
+    return {"outcome": outcome, "description": describe_action(action), "simulated": c.control.state()["simulated_actions"]}

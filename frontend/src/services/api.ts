@@ -287,6 +287,7 @@ export const api = {
     disarm: () => post<ControlState>('/api/control/disarm', { reason: 'user' }),
     emergencyStop: (source = 'ui_button') => post<ControlState>('/api/control/emergency-stop', { source }),
     reset: () => post<ControlState>('/api/control/reset'),
+    testAction: (action: GestureAction, label?: string) => post<{ outcome: string; description: string; simulated: boolean }>('/api/control/test-action', { action, label }),
   },
   recorder: {
     state: () => get<RecorderSnapshot>('/api/recorder'),

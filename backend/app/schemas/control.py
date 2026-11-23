@@ -17,3 +17,9 @@ class DisarmRequest(BaseModel):
 class EmergencyStopRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: str = Field("ui_button", max_length=60)
+
+
+class TestActionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: dict = Field(description="An allowlisted gesture action, e.g. {\"type\": \"hotkey\", \"modifiers\": [\"alt\"], \"key\": \"left\"}.")
+    label: str | None = Field(None, max_length=40, description="The gesture this action is mapped to (shown in the history).")

@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Notice } from '@/components/common/Bits'
 import { useAppState } from '@/hooks/useAppState'
+import { requestDisarmNotifications } from '@/hooks/useControlAlerts'
 import { api, ApiError, errorMessage } from '@/services/api'
 import type { MappingProfile } from '@/types/api'
 
@@ -29,6 +30,7 @@ export function ArmDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
       setReasons(['This tab is not connected to the backend.'])
       return
     }
+    if (!simulated) requestDisarmNotifications()
     setBusy(true)
     try {
       await api.control.arm(clientId)
@@ -72,6 +74,7 @@ export function ArmDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
             Recognition: {recognition?.running ? `${recognition.model?.name} on ${recognition.sensor_id}` : 'not running'} · Idle never triggers an action · Cooldown {settings?.inference.cooldown_s ?? '—'} s.
           </p>
           <p className="text-muted-foreground">Stop instantly with the red Emergency Stop button, Shift+Esc in this tab, or {control?.global_hotkey.spec} anywhere while armed. Moving the mouse into a screen corner also stops PyAutoGUI.</p>
+          {!simulated ? <p className="text-muted-foreground">If control disarms by itself (for example the sensor's USB connection drops), this tab's title changes to ⚠ DISARMED and, if you allow notifications, Windows shows a notification.</p> : null}
           {reasons.length ? (
             <Notice tone="danger" title="Arming was refused">
               <ul className="mt-1 list-disc space-y-0.5 pl-4">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>

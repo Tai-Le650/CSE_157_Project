@@ -16,7 +16,7 @@ cd frontend; npm install; npm run build; cd ..
 - **No board?** Turn on **Demo Mode** in Settings: simulated sensors, simulated actions and a separate demo workspace, all clearly labelled.
 - **PC control is off by default.** It must be allowed in Settings and then armed explicitly; Emergency Stop works from the button, Shift+Esc, and Ctrl+Alt+Backspace while armed.
 - **One program per COM port:** close the CLI scripts and Arduino Serial Monitor before connecting a board in the app.
-- **Status:** the software is complete and tested (backend, frontend unit and end-to-end tests, Demo Mode), but it has **not yet been verified with a connected board**. Sound activation with real hardware and Bluetooth LE need firmware that does not exist yet.
+- **Status:** the software is complete and tested (backend, frontend unit and end-to-end tests, Demo Mode). Use with a real board showed that the board's USB bridge delivers data in ~0.7 s bursts and that its USB connection can drop; the app now aligns recordings and recognition to the sensor's own timestamps, reconnects and resumes recognition automatically, and the updated `firmware/gesture_stream` sketch removes the delivery delay (see [docs/hardware.md](docs/hardware.md)). Sound activation with real hardware and Bluetooth LE need firmware that does not exist yet.
 - **Online demo:** a Demo-Mode-only copy can run as a public website (`backend\run.py --hosted`), where every visitor gets a private, temporary sandbox with simulated sensors and simulated actions. It deploys to Render's free plan from `render.yaml` and `Dockerfile`. Real boards and real PC control only work in the local app. See [docs/hosting.md](docs/hosting.md).
 
 | Document | Contents |
@@ -52,7 +52,7 @@ The rest of this README documents the original command-line prototype.
 6. Connect the board, select its COM port (e.g. COM5), and click Upload.
 7. Open Arduino Serial Monitor, set **115200 baud**, and look for `t_us,ax,ay,az,gx,gy,gz` followed by numeric rows. Gently rotate the board; the values must change. **Close Serial Monitor** before using Python.
 
-The IMU is set internally to 104 Hz; the Arduino sketch polls it every 10 ms (nominally ~100 serial rows per second). The printed serial rows are not a guarantee of precisely 104 samples/sec.
+The IMU is set internally to 104 Hz; the Arduino sketch polls it every 10 ms (nominally ~100 serial rows per second). The printed serial rows are not a guarantee of precisely 104 samples/sec. The sketch sends its rows in short groups followed by brief silences so the board's USB bridge passes them on within tens of milliseconds instead of holding them back for ~0.7 s (see [docs/hardware.md](docs/hardware.md)).
 
 ## 2. Windows terminal / VS Code setup
 

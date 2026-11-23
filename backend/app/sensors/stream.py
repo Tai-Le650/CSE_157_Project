@@ -50,10 +50,15 @@ class StreamCounters:
         }
 
 
-def describe_serial_error(exc: BaseException) -> dict:
+def describe_serial_error(exc: BaseException, during: str = "open") -> dict:
     text = str(exc)
     lowered = text.lower()
-    if isinstance(exc, PermissionError) or "permissionerror" in lowered or "access is denied" in lowered:
+    if during == "read":
+        # Once the port is open no other program can take it, so a read failure (on Windows typically
+        # "ClearCommError failed ... The device does not recognize the command") means the USB device went away.
+        code = "device_disconnected"
+        hint = "Windows reported that the board's USB connection dropped (cable or connector, USB port, or the board's USB chip reset). Check the cable and plug it straight into the PC. With auto-reconnect on, the app reconnects as soon as the port is back."
+    elif isinstance(exc, PermissionError) or "permissionerror" in lowered or "access is denied" in lowered:
         code = "port_in_use"
         hint = "The port is open in another program (Arduino Serial Monitor/Plotter or a CLI script). Close it and retry."
     elif isinstance(exc, FileNotFoundError) or "filenotfounderror" in lowered or "cannot find the file" in lowered:
@@ -108,7 +113,7 @@ class StreamReader(threading.Thread):
                     waiting = self.port.in_waiting
                     data = self.port.read(waiting if waiting else 1)
                 except Exception as exc:
-                    lost = describe_serial_error(exc)
+                    lost = describe_serial_error(exc, during="read")
                     break
                 host_ns = time.perf_counter_ns()
                 if data:

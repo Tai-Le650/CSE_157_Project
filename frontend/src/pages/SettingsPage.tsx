@@ -91,7 +91,7 @@ export function SettingsPage() {
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Default baud rate" hint="Must match the firmware (115200)"><NumberInput value={draft.acquisition.default_baud} onChange={(v) => set('acquisition', { default_baud: Math.round(v) })} min={300} max={4000000} /></Field>
             <Field label="Stall timeout (s)"><NumberInput value={draft.acquisition.stall_timeout_s} onChange={(v) => set('acquisition', { stall_timeout_s: v })} min={0.3} max={30} step={0.1} /></Field>
-            <Field label="Auto-reconnect" hint="Never re-arms PC control"><div className="flex h-9 items-center"><Switch checked={draft.acquisition.auto_reconnect} onCheckedChange={(v) => set('acquisition', { auto_reconnect: v })} /></div></Field>
+            <Field label="Auto-reconnect" hint="Retries until the board is back and resumes recognition; never re-arms PC control"><div className="flex h-9 items-center"><Switch checked={draft.acquisition.auto_reconnect} onCheckedChange={(v) => set('acquisition', { auto_reconnect: v })} /></div></Field>
           </div>
         </Section>
 

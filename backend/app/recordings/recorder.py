@@ -18,6 +18,8 @@ from .library import APP_VERSION_TAG, decimate
 from .storage import dated_dir, move_no_overwrite, new_id, read_json, write_json, write_legacy_csv, write_samples_csv
 
 DEMO_REACTION_S = 0.35
+COLLECT_TIMEOUT_S = 2.0
+ARRIVAL_GRACE_S = 0.12
 
 
 @dataclass
@@ -188,20 +190,18 @@ class RecorderService:
                     self._sleep(min(0.1, end_at - time.monotonic()))
                     self.state["elapsed_s"] = round(config.duration_s - max(0.0, end_at - time.monotonic()), 2)
                 end_ns = start_ns + int(config.duration_s * 1e9)
-                with self._lock:
-                    self._window = (start_ns, end_ns)
                 if self._stop.is_set():
                     with self._lock:
                         self._capture = None
                     message = "Stopped; the unfinished trial was discarded"
                     break
-                time.sleep(0.12)
-                with self._lock:
-                    captured = self._capture or {}
-                    self._capture = None
                 self._set(phase="saving", message="Checking trial")
-                for sid, samples in captured.items():
-                    self._write_staging(sid, samples, config.label_id, config.session_id, capture_id, "trial", started_wall, config.notes, {"trial_index": index + 1, "trials": config.trials, "duration_s": config.duration_s, "countdown_s": config.countdown_s})
+                captured = self._collect(start_ns, end_ns)
+                if self._stop.is_set():
+                    message = "Stopped; the unfinished trial was discarded"
+                    break
+                for sid, (samples, alignment) in captured.items():
+                    self._write_staging(sid, samples, config.label_id, config.session_id, capture_id, "trial", started_wall, config.notes, {"trial_index": index + 1, "trials": config.trials, "duration_s": config.duration_s, "countdown_s": config.countdown_s, "alignment": alignment})
                 if index + 1 < config.trials and config.pause_s > 0:
                     self._set(phase="pause", message="Return to the starting pose")
                     if not self._sleep(config.pause_s):
@@ -216,6 +216,54 @@ class RecorderService:
                 self._capture = None
                 self.state = self._idle_state(message)
             self.publish()
+
+    def _collect(self, start_ns: int, end_ns: int) -> dict[str, tuple[list, dict]]:
+        """Keep the samples measured between start_ns and end_ns (host clock) for every captured sensor.
+
+        Samples reach the PC late and in bursts (the board's USB bridge can hold back ~0.7 s), so selecting by
+        arrival time would shift a trial earlier than the GO cue and cut off the end of the gesture. Each
+        sensor's clock model maps the host interval onto device time; samples are kept by device timestamp
+        once data covering the end has arrived. Until a sensor has ~3 s of data, arrival time is used.
+        """
+        with self._lock:
+            sensor_ids = list(self._capture or {})
+        bounds: dict[str, tuple[float, float] | None] = {}
+        for sid in sensor_ids:
+            session = self.sensors.sessions.get(sid)
+            first = session.clock.to_device_us(start_ns / 1e3) if session else None
+            last = session.clock.to_device_us(end_ns / 1e3) if session else None
+            bounds[sid] = (first, last) if first is not None and last is not None else None
+        waited_from = time.monotonic()
+        while not self._stop.is_set():
+            with self._lock:
+                capture = self._capture or {}
+                complete = all(self._covered(capture.get(sid, []), bounds[sid], end_ns) for sid in sensor_ids)
+            if complete or time.monotonic() - waited_from >= COLLECT_TIMEOUT_S:
+                break
+            self._stop.wait(0.02)
+        waited_ms = round((time.monotonic() - waited_from) * 1000)
+        with self._lock:
+            capture = self._capture or {}
+            self._capture = None
+        out: dict[str, tuple[list, dict]] = {}
+        for sid in sensor_ids:
+            samples = capture.get(sid, [])
+            if bounds[sid] is None:
+                kept = [s for s in samples if s.host_ns <= end_ns]
+                out[sid] = (kept, {"method": "arrival_time", "waited_ms": waited_ms})
+                continue
+            first, last = bounds[sid]
+            inside = [i for i, s in enumerate(samples) if s.good and s.t_us is not None and first <= s.t_us <= last]
+            kept = samples[inside[0]: inside[-1] + 1] if inside else []
+            out[sid] = (kept, {"method": "device_clock", "start_device_us": first, "end_device_us": last, "waited_ms": waited_ms})
+        return out
+
+    @staticmethod
+    def _covered(samples: list, bound: tuple[float, float] | None, end_ns: int) -> bool:
+        if bound is None:
+            return time.perf_counter_ns() >= end_ns + int(ARRIVAL_GRACE_S * 1e9)
+        newest = next((s.t_us for s in reversed(samples) if s.good and s.t_us is not None), None)
+        return newest is not None and newest >= bound[1]
 
     def _trigger_demo(self, sensor_ids: list[str], label_id: str) -> None:
         demos = [s.demo for s in (self.sensors.sessions.get(sid) for sid in sensor_ids) if s is not None and s.demo is not None and label_id in s.demo.gestures]
@@ -248,15 +296,12 @@ class RecorderService:
             return self.snapshot()
         if self.state.get("mode") == "continuous" and self._continuous is not None:
             info = self._continuous
+            duration_s = round(time.monotonic() - info["started"], 3)
+            captured = self._collect(self._window[0], time.perf_counter_ns())
             with self._lock:
-                self._window = (self._window[0], time.perf_counter_ns())
-            time.sleep(0.12)
-            with self._lock:
-                captured = self._capture or {}
-                self._capture = None
                 self._continuous = None
-            for sid, samples in captured.items():
-                self._write_staging(sid, samples, info["label_id"], info["session_id"], info["capture_id"], "continuous", info["started_wall"], info["notes"], {"duration_s": round(time.monotonic() - info["started"], 3)})
+            for sid, (samples, alignment) in captured.items():
+                self._write_staging(sid, samples, info["label_id"], info["session_id"], info["capture_id"], "continuous", info["started_wall"], info["notes"], {"duration_s": duration_s, "alignment": alignment})
             self.state = self._idle_state("Continuous recording stopped; review it in staging")
             self.publish()
             return self.snapshot()

@@ -16,6 +16,7 @@ from .gate import GateInputs, gate_decision
 from .hotkey import GlobalHotkey, hotkeys_supported
 
 LOSS_EVENTS = ("lost", "stalled", "disconnected", "open_failed")
+COOLDOWN_TOLERANCE_S = 0.05
 
 
 @dataclass
@@ -29,6 +30,8 @@ class ActionRequest:
     generation: int
     workspace: str
     created: float = field(default_factory=time.monotonic)
+    # perf_counter seconds when the gesture happened (recognition maps device time to the host clock), else submit time
+    event_time: float = field(default_factory=time.perf_counter)
 
 
 class ControlService:
@@ -60,6 +63,7 @@ class ControlService:
         self.last_disarm_reason: str | None = None
         self.pending: deque[ActionRequest] = deque(maxlen=4)
         self.last_action_at: dict[str, float] = {}
+        self.last_event_at: dict[str, float] = {}
         self.last_executed_at: float | None = None
         self.executed_detections: deque[str] = deque(maxlen=500)
         self.history: deque[dict] = deque(maxlen=200)
@@ -131,6 +135,12 @@ class ControlService:
             reasons.extend(self.prerequisites())
         except Exception as exc:
             reasons.append(f"Prerequisite check failed: {exc}")
+        if not reasons and self.workspace_provider() != "demo":
+            try:
+                # Build the OS backend now so the first gesture is not delayed by importing PyAutoGUI.
+                self._backend(self.workspace_provider())
+            except Exception as exc:
+                reasons.append(f"Keyboard/mouse control is unavailable: {exc}")
         if reasons:
             raise conflict("arm_blocked", "PC control cannot be armed", {"reasons": reasons})
         with self.lock:
@@ -165,18 +175,22 @@ class ControlService:
 
     def emergency_stop(self, source: str) -> dict:
         with self.lock:
-            self.estop_latched = True
-            self.estop_reason = source
-            self.estop_at = time.time()
+            already_latched = self.estop_latched
             self.armed = False
             self.armed_at = None
             self.generation += 1
             self.pending.clear()
             self.control_session_id = None
-            self.last_disarm_reason = f"emergency_stop:{source}"
+            if not already_latched:
+                self.estop_latched = True
+                self.estop_reason = source
+                self.estop_at = time.time()
+                self.last_disarm_reason = f"emergency_stop:{source}"
         self._unregister_hotkey()
-        self.activity.error("control", f"EMERGENCY STOP ({source}) — all pending actions cleared", source=source)
-        self.publish()
+        if not already_latched:
+            # The UI sends every stop over both the WebSocket and REST; log and announce the first one only.
+            self.activity.error("control", f"EMERGENCY STOP ({source}) — all pending actions cleared", source=source)
+            self.publish()
         return self.state()
 
     def reset_estop(self) -> dict:
@@ -216,7 +230,7 @@ class ControlService:
         if self.hotkey_status == "registered":
             self.hotkey_status = "inactive"
 
-    def submit(self, label: str, action: dict | BaseModel, detection_id: str | None, source: str = "gesture", sensor_id: str | None = None, is_idle: bool = False) -> str:
+    def submit(self, label: str, action: dict | BaseModel, detection_id: str | None, source: str = "gesture", sensor_id: str | None = None, is_idle: bool = False, event_time: float | None = None) -> str:
         try:
             parsed = action if isinstance(action, BaseModel) else parse_any_action(action)
         except ValidationError:
@@ -254,6 +268,8 @@ class ControlService:
                 generation=self.generation,
                 workspace=self.workspace_provider(),
             )
+            if event_time is not None:
+                request.event_time = event_time
             self.pending.append(request)
             self.wakeup.notify_all()
         return "queued"
@@ -277,8 +293,10 @@ class ControlService:
             session_alive = heartbeat is not None and now - heartbeat <= control.heartbeat_timeout_s
         cooldown_ok = True
         if request.source == "gesture":
-            last = self.last_action_at.get(request.label)
-            cooldown_ok = last is None or now - last >= self.cooldown_provider()
+            # Compare when the gestures happened, not when they were executed: USB delivery and the first
+            # PyAutoGUI call can delay execution and would otherwise block a correctly spaced repeat.
+            last = self.last_event_at.get(request.label)
+            cooldown_ok = last is None or request.event_time - last >= self.cooldown_provider() - COOLDOWN_TOLERANCE_S
         repeat = request.detection_id is not None and request.detection_id in self.executed_detections
         allowlisted = True
         try:
@@ -330,6 +348,7 @@ class ControlService:
                 now = time.monotonic()
                 if request.source == "gesture":
                     self.last_action_at[request.label] = now
+                    self.last_event_at[request.label] = request.event_time
                 self.last_executed_at = now
                 if request.detection_id:
                     self.executed_detections.append(request.detection_id)
@@ -360,7 +379,8 @@ class ControlService:
         self.history.append(entry)
         if log and outcome in ("executed", "simulated"):
             verb = "Simulated" if outcome == "simulated" else "Executed"
-            self.activity.info("control", f"{verb}: {entry['description']} (gesture {label})", outcome=outcome)
+            origin = "test from Command Mapping" if source == "test" else f"gesture {label}"
+            self.activity.info("control", f"{verb}: {entry['description']} ({origin})", outcome=outcome)
         elif log and outcome in ("blocked", "error") and reason not in ("cooldown", "repeat_detection"):
             self.activity.warning("control", f"Action blocked: {entry['description']} — {reason}", reason=reason)
         self.hub.publish("actions", "action", entry)

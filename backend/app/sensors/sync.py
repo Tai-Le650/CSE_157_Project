@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
 from typing import Any
 
 import numpy as np
@@ -11,56 +10,13 @@ from sqlalchemy import select
 from ..api.errors import AppError, conflict
 from ..database.models import SyncMeasurementRow, iso
 from ..recordings.storage import new_id
+from .clock import ClockAlignment
 
 COMBINED_MAX_ERROR_MS = 20.0
 PAIR_WINDOW_MS = 150.0
 MIN_EVENT_SPACING_S = 0.3
 
-
-class ClockAlignment:
-    def __init__(self, horizon_s: float = 120.0, bin_s: float = 1.0):
-        self.horizon_s = horizon_s
-        self.bin_s = bin_s
-        self.points: deque[tuple[int, float, float]] = deque()
-        self.lock = threading.Lock()
-        self.epoch: int | None = None
-
-    def add(self, samples: list) -> None:
-        with self.lock:
-            for s in samples:
-                if not s.good or s.t_us is None:
-                    continue
-                if self.epoch != s.epoch:
-                    self.points.clear()
-                    self.epoch = s.epoch
-                host_us = s.host_ns / 1000.0
-                offset = host_us - s.t_us
-                bucket = int(host_us / 1e6 / self.bin_s)
-                if self.points and self.points[-1][0] == bucket:
-                    if offset < self.points[-1][1]:
-                        self.points[-1] = (bucket, offset, s.t_us)
-                else:
-                    self.points.append((bucket, offset, s.t_us))
-                while self.points and bucket - self.points[0][0] > self.horizon_s / self.bin_s:
-                    self.points.popleft()
-
-    def fit(self) -> dict:
-        with self.lock:
-            points = list(self.points)
-        if len(points) < 3:
-            return {"ready": False, "points": len(points)}
-        device = np.array([p[2] for p in points])
-        offset = np.array([p[1] for p in points])
-        ref = device[0]
-        slope, intercept = np.polyfit(device - ref, offset, 1)
-        residual = offset - (intercept + slope * (device - ref))
-        return {"ready": True, "points": len(points), "reference_device_us": float(ref), "offset_us": float(intercept), "drift_ppm": float(slope * 1e6), "envelope_residual_us": float(np.std(residual))}
-
-    def device_to_host_us(self, t_us: np.ndarray) -> np.ndarray:
-        model = self.fit()
-        if not model["ready"]:
-            raise conflict("alignment_not_ready", "Not enough data to align this sensor's clock yet (needs ~3 s of streaming)")
-        return t_us + model["offset_us"] + (model["drift_ppm"] / 1e6) * (t_us - model["reference_device_us"])
+__all__ = ["ClockAlignment", "SyncService", "detect_impulses"]
 
 
 def detect_impulses(t_us: np.ndarray, values: np.ndarray, threshold_g: float = 0.6) -> list[float]:
@@ -93,20 +49,16 @@ class SyncService:
         self.hub = hub
         self.activity = activity
         self.workspace = workspace_provider
-        self.alignments: dict[str, ClockAlignment] = {}
         self.state: dict = {"measuring": False, "phase": "idle", "message": "", "sensor_ids": []}
         self._thread: threading.Thread | None = None
-        bus.subscribe("sync", self._on_samples)
 
-    def _on_samples(self, sensor_id: str, samples: list) -> None:
-        alignment = self.alignments.get(sensor_id)
-        if alignment is None:
-            alignment = self.alignments[sensor_id] = ClockAlignment()
-        alignment.add(samples)
+    def _clock(self, sensor_id: str) -> ClockAlignment | None:
+        session = self.sensors.sessions.get(sensor_id)
+        return session.clock if session is not None else None
 
     def alignment(self, sensor_id: str) -> dict:
-        alignment = self.alignments.get(sensor_id)
-        return alignment.fit() if alignment else {"ready": False, "points": 0}
+        clock = self._clock(sensor_id)
+        return clock.fit() if clock else {"ready": False, "points": 0}
 
     def snapshot(self) -> dict:
         return {**self.state, "alignments": {sid: self.alignment(sid) for sid in list(self.sensors.sessions)}, "measurements": self.measurements(5)}
@@ -169,7 +121,7 @@ class SyncService:
                 session = self.sensors.get(sid)
                 t, _h, v = session.buffer.window(duration_s + 2)
                 events = np.array(detect_impulses(t, v))
-                host_events[sid] = (self.alignments[sid].device_to_host_us(events) / 1000.0).tolist() if len(events) else []
+                host_events[sid] = (session.clock.device_to_host_us(events) / 1000.0).tolist() if len(events) else []
             a, b = host_events[sensor_ids[0]], host_events[sensor_ids[1]]
             errors = []
             for ta in a:

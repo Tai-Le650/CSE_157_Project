@@ -40,6 +40,8 @@ class AppContainer:
             stall_timeout_provider=lambda: self.settings.current.acquisition.stall_timeout_s,
             opener=config.serial_opener,
             health_interval_s=config.health_interval_s,
+            reconnect_delay_s=config.reconnect_delay_s,
+            reconnect_max_delay_s=config.reconnect_max_delay_s,
         )
         self.control = ControlService(
             self.hub,

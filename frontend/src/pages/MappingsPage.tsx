@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Copy, FlaskConical, MousePointer2, Plus, Shield, ShieldOff, Trash2 } from 'lucide-react'
+import { Copy, FlaskConical, MousePointer2, Plus, Send, Shield, ShieldOff, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -23,11 +23,36 @@ import { dateTime, num, timeOfDay } from '@/lib/format'
 import type { CursorState, GestureAction, Label, MappingProfile } from '@/types/api'
 import { OutcomeBadge } from './DashboardPage'
 
+const SEND_DELAY_S = 3
+
 function MappingRow({ profile, label, allowlist, onChanged }: { profile: MappingProfile; label: Label; allowlist: Awaited<ReturnType<typeof api.mappings.allowlist>> | null; onChanged: () => void }) {
+  const { control } = useAppState()
   const existing = profile.mappings.find((m) => m.label_id === label.label_id)
   const [action, setAction] = useState<GestureAction>(existing?.action ?? defaultAction('key'))
   const [enabled, setEnabled] = useState(existing?.enabled ?? false)
-  const { run } = useAction()
+  const [countdown, setCountdown] = useState<number | null>(null)
+  const countdownTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const { run, pending } = useAction()
+  useEffect(() => () => {
+    if (countdownTimer.current) clearInterval(countdownTimer.current)
+  }, [])
+  // Sends the action for real after a countdown, so there is time to click into the window that should receive it.
+  const sendForReal = () => {
+    let remaining = SEND_DELAY_S
+    setCountdown(remaining)
+    toast.info(`Click into the window or tab that should receive it. Sending in ${SEND_DELAY_S} s…`)
+    countdownTimer.current = setInterval(() => {
+      remaining -= 1
+      if (remaining > 0) {
+        setCountdown(remaining)
+        return
+      }
+      if (countdownTimer.current) clearInterval(countdownTimer.current)
+      countdownTimer.current = null
+      setCountdown(null)
+      void run('send', () => api.control.testAction(action, label.label_id), (r) => (r.outcome === 'queued' ? `Sent: ${r.description}. See Recent action outcomes for the result.` : `Not sent (${r.outcome})`))
+    }, 1000)
+  }
   useEffect(() => {
     setAction(existing?.action ?? defaultAction('key'))
     setEnabled(existing?.enabled ?? false)
@@ -45,6 +70,11 @@ function MappingRow({ profile, label, allowlist, onChanged }: { profile: Mapping
       <TableCell className="text-right">
         <div className="flex justify-end gap-1">
           <Button size="xs" variant="outline" onClick={() => run('sim', () => api.mappings.simulate({ action }), (r) => `${r.description} — simulation only, nothing was sent`)}><FlaskConical /> Test</Button>
+          {control?.armed ? (
+            <Button size="xs" variant="outline" disabled={countdown !== null || pending === 'send'} onClick={sendForReal} title={control.simulated_actions ? 'Sends to the simulated executor (Demo Mode)' : 'Presses the keys for real in the focused window, through the same safety gate as a gesture'}>
+              <Send /> {countdown !== null ? `Sending in ${countdown}…` : `Send for real (${SEND_DELAY_S} s)`}
+            </Button>
+          ) : null}
           {!readOnly ? (
             <>
               <Button size="xs" disabled={!dirty} onClick={() => run('save', () => api.mappings.upsert(profile.profile_id, label.label_id, action, enabled), 'Mapping saved').then(onChanged)}>Save</Button>

@@ -89,8 +89,14 @@ class GlobalHotkey:
     def stop(self) -> None:
         if self.thread is None or self.thread_id is None:
             return
+        self._post_quit()
+        # The hotkey callback (Emergency Stop) unregisters the hotkey from this same thread; joining
+        # itself would raise, so the message loop is simply left to exit after the callback returns.
+        if self.thread is not threading.current_thread():
+            self.thread.join(timeout=2)
+        self.thread = None
+
+    def _post_quit(self) -> None:
         import ctypes
 
         ctypes.windll.user32.PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0)
-        self.thread.join(timeout=2)
-        self.thread = None

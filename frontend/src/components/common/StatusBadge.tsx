@@ -8,6 +8,7 @@ const SENSOR_STYLE: Record<SensorStatus, { label: string; dot: string; tone: str
   waiting_for_data: { label: 'Waiting for data', dot: 'bg-warning', tone: 'border-warning/40 bg-warning/15 text-warning-foreground dark:text-warning' },
   connecting: { label: 'Connecting', dot: 'bg-info', tone: 'border-info/30 bg-info/10 text-info' },
   stalled: { label: 'Stalled', dot: 'bg-warning', tone: 'border-warning/40 bg-warning/15 text-warning-foreground dark:text-warning' },
+  reconnecting: { label: 'Reconnecting…', dot: 'bg-warning', tone: 'border-warning/40 bg-warning/15 text-warning-foreground dark:text-warning' },
   disconnected: { label: 'Disconnected', dot: 'bg-muted-foreground', tone: 'border-border bg-muted text-muted-foreground' },
   error: { label: 'Error', dot: 'bg-destructive', tone: 'border-destructive/30 bg-destructive/10 text-destructive' },
 }

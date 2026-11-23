@@ -88,6 +88,7 @@ The backend serves a typed REST API under `/api`. The interactive OpenAPI docume
 | POST | `/api/control/disarm` | Disarm PC control |
 | POST | `/api/control/emergency-stop` | Emergency Stop: disarm immediately, clear pending actions, latch until reset |
 | POST | `/api/control/reset` | Reset the Emergency Stop latch (does not re-arm) |
+| POST | `/api/control/test-action` | While armed, send one allowlisted action (`{"action": {...}, "label": "swipe_right"}`) through the same gate as a gesture, to check it works in the target window |
 
 ### Recorder
 

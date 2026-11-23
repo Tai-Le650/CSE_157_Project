@@ -17,6 +17,10 @@ import { api } from '@/services/api'
 import { count, dateTime, hz, ms, num, seconds } from '@/lib/format'
 import type { Hand, SensorState, SyncState } from '@/types/api'
 
+const ACTIVE_STATUSES = ['connecting', 'waiting_for_data', 'streaming', 'stalled', 'reconnecting']
+// Above this the board's data is reaching the PC in bursts (see docs/hardware.md).
+const BURSTY_GAP_MS = 150
+
 const HANDS: { value: Hand; label: string }[] = [
   { value: 'right', label: 'Right' },
   { value: 'left', label: 'Left' },
@@ -27,7 +31,8 @@ function ConnectRealCard() {
   const { settings, sensors } = useAppState()
   const ports = useAsync(() => api.system.ports(), [], 4000)
   const [port, setPort] = useState<string | null>(null)
-  const [baud, setBaud] = useState<number>(settings?.acquisition.default_baud ?? 115200)
+  const [editedBaud, setBaud] = useState<number | null>(null)
+  const baud = editedBaud ?? settings?.acquisition.default_baud ?? 115200
   const [sensorId, setSensorId] = useState('S1')
   const [hand, setHand] = useState<Hand>('right')
   const { run, pending } = useAction()
@@ -131,9 +136,11 @@ function SensorCard({ sensor }: { sensor: SensorState }) {
   const { run, pending } = useAction()
   const [rename, setRename] = useState(sensor.sensor_id)
   const [confirmRemove, setConfirmRemove] = useState(false)
-  const active = ['connecting', 'waiting_for_data', 'streaming', 'stalled'].includes(sensor.status)
+  const active = ACTIVE_STATUSES.includes(sensor.status)
   const timing = sensor.timing
   const counters = sensor.counters
+  const arrivalGap = sensor.rates.max_arrival_gap_ms ?? null
+  const usbDrop = sensor.error?.code === 'device_disconnected'
   return (
     <Section
       title={<span className="flex flex-wrap items-center gap-2">{sensor.sensor_id} {sensor.simulated ? <DemoBadge /> : null} <SensorStatusBadge status={sensor.status} /></span>}
@@ -150,12 +157,24 @@ function SensorCard({ sensor }: { sensor: SensorState }) {
       }
     >
       <div className="space-y-4">
-        {sensor.error ? <Notice tone="danger" title={sensor.error.message}>{sensor.error.hint}</Notice> : null}
+        {sensor.error && usbDrop ? (
+          <Notice tone={sensor.status === 'reconnecting' ? 'warning' : 'danger'} title={sensor.status === 'reconnecting' ? `USB connection dropped. Reconnecting automatically (attempt ${sensor.totals.reconnect_attempts})…` : 'USB connection dropped'}>
+            {sensor.error.hint} <span className="font-mono text-xs">({sensor.error.message})</span>
+          </Notice>
+        ) : sensor.error ? (
+          <Notice tone={sensor.status === 'reconnecting' ? 'warning' : 'danger'} title={sensor.status === 'reconnecting' ? `Waiting for ${sensor.port} to come back: ${sensor.error.message}` : sensor.error.message}>{sensor.error.hint}</Notice>
+        ) : null}
         {sensor.device_error ? <Notice tone="danger" title="Device reported an error">{sensor.device_error}</Notice> : null}
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        {arrivalGap !== null && arrivalGap > BURSTY_GAP_MS && sensor.status === 'streaming' && !sensor.simulated ? (
+          <Notice tone="warning" title={`Data reaches the PC in bursts (up to ${num(arrivalGap, 0)} ms apart)`}>
+            The board's USB bridge holds data back until its buffer fills, which delays gestures by up to this long. Flash the updated firmware/gesture_stream sketch (docs/hardware.md); recordings and recognition stay aligned either way because they use the sensor's own timestamps.
+          </Notice>
+        ) : null}
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
           <Stat label="Device rate" value={hz(sensor.rates.device_hz)} hint="(n−1)/span of device timestamps, last 5 s" />
           <Stat label="Median-interval rate" value={hz(timing.median_interval_hz ?? null)} hint={timing.median_interval_us ? `median Δt ${num(timing.median_interval_us, 0)} µs` : undefined} />
           <Stat label="Line arrival rate" value={hz(sensor.rates.arrival_hz)} hint="host receive side" />
+          <Stat label="Arrival gap" value={ms(arrivalGap, 0)} hint="longest wait between USB deliveries, last 5 s" />
           <Stat label="Valid samples" value={count(sensor.totals.valid_samples)} hint={`${count(sensor.totals.samples)} parsed`} />
         </div>
         <div className="grid gap-4 xl:grid-cols-2">

@@ -16,8 +16,11 @@ import { useHosted } from '@/hooks/useSessionInfo'
 import { useTopicState } from '@/hooks/useTopic'
 import { api } from '@/services/api'
 import { humanize, ms, num, pct, timeOfDay } from '@/lib/format'
-import type { MappingProfile, Prediction } from '@/types/api'
+import type { AppSettings, MappingProfile, Prediction } from '@/types/api'
 import { OutcomeBadge } from './DashboardPage'
+
+type InferenceDraft = AppSettings['inference']
+const FALLBACK_INFERENCE: InferenceDraft = { hop_s: 0.1, threshold: 0.85, smoothing_k: 3, debounce_n: 2, cooldown_s: 1.2, require_idle_rearm: true }
 
 export function RecognitionPage() {
   const { recognition, settings, detections, control } = useAppState()
@@ -27,13 +30,11 @@ export function RecognitionPage() {
   const prediction = useTopicState<Prediction | null>('predictions', recognition?.last_prediction ?? null, 'prediction', 120)
   const [modelId, setModelId] = useState<string | null>(null)
   const [sensorId, setSensorId] = useState<string | null>(null)
-  const inference = settings?.inference
-  const [hop, setHop] = useState(inference?.hop_s ?? 0.1)
-  const [threshold, setThreshold] = useState(inference?.threshold ?? 0.85)
-  const [smoothing, setSmoothing] = useState(inference?.smoothing_k ?? 3)
-  const [debounce, setDebounce] = useState(inference?.debounce_n ?? 2)
-  const [cooldown, setCooldown] = useState(inference?.cooldown_s ?? 1.2)
-  const [rearm, setRearm] = useState(inference?.require_idle_rearm ?? true)
+  // Unedited fields follow the saved defaults, which arrive over the WebSocket after the first render.
+  const [edits, setEdits] = useState<Partial<InferenceDraft>>({})
+  const edit = (patch: Partial<InferenceDraft>) => setEdits((current) => ({ ...current, ...patch }))
+  const draft: InferenceDraft = { ...FALLBACK_INFERENCE, ...settings?.inference, ...edits }
+  const { hop_s: hop, threshold, smoothing_k: smoothing, debounce_n: debounce, cooldown_s: cooldown, require_idle_rearm: rearm } = draft
   const { run, pending } = useAction()
   const running = recognition?.running ?? false
   const { hosted, limits } = useHosted()
@@ -44,6 +45,17 @@ export function RecognitionPage() {
     if (!modelId && settings?.selected_model_id) setModelId(settings.selected_model_id)
     if (!sensorId && settings?.selected_sensor_id) setSensorId(settings.selected_sensor_id)
   }, [settings?.selected_model_id, settings?.selected_sensor_id])
+
+  // While running, show the configuration recognition actually uses.
+  const active = running ? recognition?.config : undefined
+  const shown = {
+    hop: Number(active?.hop_s ?? effectiveHop),
+    threshold: Number(active?.threshold ?? threshold),
+    smoothing: Number(active?.smoothing_k ?? smoothing),
+    debounce: Number(active?.debounce_n ?? debounce),
+    cooldown: Number(active?.cooldown_s ?? cooldown),
+    rearm: Boolean(active?.require_idle_rearm ?? rearm),
+  }
 
   const compatible = (models.data ?? []).filter((m) => m.compatibility.compatible)
   const chosen = compatible.find((m) => m.model_id === modelId)
@@ -74,21 +86,21 @@ export function RecognitionPage() {
               <Field label="Window (s)" hint="Set when the model was trained">
                 <div className="tabular flex h-9 items-center rounded-md border border-border bg-muted/40 px-3 text-sm">{windowS ?? '—'}</div>
               </Field>
-              <Field label="Hop (s)" hint={windowS ? `Overlap ${num(Math.max(0, windowS - effectiveHop), 2)} s (${pct(Math.max(0, windowS - effectiveHop) / windowS, 0)})${hosted ? ` · at least ${minHop} s online` : ''}` : hosted ? `At least ${minHop} s in the online demo` : undefined}>
-                <NumberInput value={effectiveHop} onChange={setHop} min={minHop} max={2} step={0.05} disabled={running} />
+              <Field label="Hop (s)" hint={windowS ? `Overlap ${num(Math.max(0, windowS - shown.hop), 2)} s (${pct(Math.max(0, windowS - shown.hop) / windowS, 0)})${hosted ? ` · at least ${minHop} s online` : ''}` : hosted ? `At least ${minHop} s in the online demo` : undefined}>
+                <NumberInput value={shown.hop} onChange={(v) => edit({ hop_s: v })} min={minHop} max={2} step={0.05} disabled={running} />
               </Field>
             </div>
-            <Field label={`Threshold: ${num(threshold, 2)}`} hint="Minimum smoothed probability for a non-idle detection">
-              <Slider value={[threshold]} min={0.3} max={1} step={0.01} onValueChange={([v]) => setThreshold(v)} disabled={running} />
+            <Field label={`Threshold: ${num(shown.threshold, 2)}`} hint="Minimum smoothed probability for a non-idle detection">
+              <Slider value={[shown.threshold]} min={0.3} max={1} step={0.01} onValueChange={([v]) => edit({ threshold: v })} disabled={running} />
             </Field>
             <div className="grid grid-cols-3 gap-3">
-              <Field label="Smoothing" hint="windows averaged"><NumberInput value={smoothing} onChange={(v) => setSmoothing(Math.round(v))} min={1} max={20} disabled={running} /></Field>
-              <Field label="Debounce" hint="consecutive windows"><NumberInput value={debounce} onChange={(v) => setDebounce(Math.round(v))} min={1} max={20} disabled={running} /></Field>
-              <Field label="Cooldown (s)"><NumberInput value={cooldown} onChange={setCooldown} min={0} max={30} step={0.1} disabled={running} /></Field>
+              <Field label="Smoothing" hint="windows averaged"><NumberInput value={shown.smoothing} onChange={(v) => edit({ smoothing_k: Math.round(v) })} min={1} max={20} disabled={running} /></Field>
+              <Field label="Debounce" hint="consecutive windows"><NumberInput value={shown.debounce} onChange={(v) => edit({ debounce_n: Math.round(v) })} min={1} max={20} disabled={running} /></Field>
+              <Field label="Cooldown (s)"><NumberInput value={shown.cooldown} onChange={(v) => edit({ cooldown_s: v })} min={0} max={30} step={0.1} disabled={running} /></Field>
             </div>
             <label className="flex items-center justify-between gap-3 text-sm">
               <span>Require a confident idle before the next detection</span>
-              <Switch checked={rearm} onCheckedChange={setRearm} disabled={running} />
+              <Switch checked={shown.rearm} onCheckedChange={(v) => edit({ require_idle_rearm: v })} disabled={running} />
             </label>
             <div className="flex flex-wrap gap-2">
               {running ? (
@@ -117,13 +129,13 @@ export function RecognitionPage() {
                   </div>
                   <KeyValue columns={1} items={[
                     ['Time', timeOfDay(prediction.at)],
-                    ['Processing latency', ms(prediction.latency_ms)],
-                    ['Feature compute', ms(prediction.processing_ms, 2)],
+                    ['Delay after window end', ms(prediction.latency_ms, 0)],
+                    ['Compute per window', ms(prediction.processing_ms, 2)],
                     ['Mapped action', mappingFor[prediction.label] ?? (recognition?.model?.idle_labels.includes(prediction.label) ? 'idle (never acts)' : 'none')],
                     ['Re-armed', prediction.rearmed ? 'yes' : 'waiting for idle'],
                     ['Suppressed', prediction.suppressed ? humanize(prediction.suppressed) : '—'],
                   ]} />
-                  <p className="text-xs text-muted-foreground">Latency is measured from receipt of the newest sample to the prediction, plus the {prediction.window_s} s window. Motion-to-action latency is not measured.</p>
+                  <p className="text-xs text-muted-foreground">Delay from the moment the scored {prediction.window_s} s window ended (on the sensor's clock, mapped to this PC's clock) to the decision, including USB delivery. Well over 100 ms means the board delivers data in bursts; see Sensor Connections.</p>
                 </div>
                 <div>
                   <div className="mb-2 text-sm font-medium">Smoothed class probabilities</div>
@@ -153,7 +165,7 @@ export function RecognitionPage() {
                       <TableCell className="font-mono text-xs">{d.label}</TableCell>
                       <TableCell className="tabular">{pct(d.score, 0)}</TableCell>
                       <TableCell>{d.mapped_action ?? <span className="text-muted-foreground">no mapping</span>}</TableCell>
-                      <TableCell><OutcomeBadge outcome={d.outcome} /></TableCell>
+                      <TableCell><OutcomeBadge outcome={d.outcome} />{d.reason && d.reason !== 'ok' ? <span className="ml-1 text-xs text-muted-foreground">{humanize(d.reason)}</span> : null}</TableCell>
                       <TableCell className="text-xs">{d.sensor_id}{d.simulated ? <ToneBadge tone="primary" className="ml-1">sim</ToneBadge> : null}</TableCell>
                     </TableRow>
                   ))}

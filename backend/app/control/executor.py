@@ -28,7 +28,12 @@ class PyAutoGuiBackend:
     def execute(self, action: BaseModel) -> None:
         pg = self._pg
         try:
-            if isinstance(action, KeyAction):
+            if isinstance(action, (KeyAction, HotkeyAction)) and sys.platform == "win32":
+                from .keyboard_win import press
+
+                pg.failSafeCheck()
+                press(action.key, getattr(action, "modifiers", ()))
+            elif isinstance(action, KeyAction):
                 pg.press(action.key)
             elif isinstance(action, HotkeyAction):
                 pg.hotkey(*action.modifiers, action.key)

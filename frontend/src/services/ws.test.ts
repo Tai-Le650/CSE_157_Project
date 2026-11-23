@@ -128,6 +128,22 @@ describe('WsClient', () => {
     expect(resetToken).toHaveBeenCalled()
   })
 
+  it('answers server messages with a heartbeat, at most about once a second', async () => {
+    vi.useFakeTimers()
+    const socket = await openClient()
+    const heartbeats = () => socket.sent.filter((m) => m.type === 'heartbeat').length
+    const status = { v: 1, type: 'status', topic: 'status', seq: 1, ts: 0, data: {} }
+    const afterOpen = heartbeats()
+    socket.receive(status)
+    expect(heartbeats()).toBe(afterOpen)
+    vi.setSystemTime(Date.now() + 950)
+    socket.receive(status)
+    expect(heartbeats()).toBe(afterOpen + 1)
+    socket.receive(status)
+    expect(heartbeats()).toBe(afterOpen + 1)
+    vi.useRealTimers()
+  })
+
   it('sends the emergency stop only over an open socket', async () => {
     expect(client.emergencyStop()).toBe(false)
     const socket = await openClient()

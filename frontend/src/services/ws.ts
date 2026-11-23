@@ -5,6 +5,9 @@ export type ConnectionState = 'connecting' | 'open' | 'closed'
 type Listener = (message: WsEnvelope) => void
 
 const HEARTBEAT_MS = 1000
+// Browsers slow down timers in background tabs (to once a minute after ~5 minutes in Chrome), but still
+// deliver socket messages promptly, so every server message is also answered with a heartbeat.
+const MESSAGE_HEARTBEAT_MS = 900
 const MAX_BACKOFF_MS = 10000
 
 export class WsClient {
@@ -13,6 +16,7 @@ export class WsClient {
   private topicRefs = new Map<string, number>()
   private stateListeners = new Set<(state: ConnectionState) => void>()
   private heartbeat: ReturnType<typeof setInterval> | null = null
+  private lastHeartbeat = 0
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private attempts = 0
   private stopped = false
@@ -60,10 +64,11 @@ export class WsClient {
       const topics = [...this.topicRefs.keys()]
       if (topics.length) this.send({ type: 'subscribe', topics })
       if (this.heartbeat) clearInterval(this.heartbeat)
-      this.heartbeat = setInterval(() => this.send({ type: 'heartbeat' }), HEARTBEAT_MS)
-      this.send({ type: 'heartbeat' })
+      this.heartbeat = setInterval(() => this.sendHeartbeat(), HEARTBEAT_MS)
+      this.sendHeartbeat()
     }
     socket.onmessage = (event) => {
+      if (Date.now() - this.lastHeartbeat >= MESSAGE_HEARTBEAT_MS) this.sendHeartbeat()
       let message: WsEnvelope
       try {
         message = JSON.parse(event.data as string) as WsEnvelope
@@ -107,6 +112,10 @@ export class WsClient {
     }
     const all = this.listeners.get('*')
     if (all) for (const listener of all) listener(message)
+  }
+
+  private sendHeartbeat() {
+    if (this.send({ type: 'heartbeat' })) this.lastHeartbeat = Date.now()
   }
 
   send(payload: Record<string, unknown>) {

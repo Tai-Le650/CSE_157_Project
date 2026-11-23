@@ -1,6 +1,6 @@
 export type Workspace = 'real' | 'demo'
 export type Hand = 'left' | 'right' | 'unassigned'
-export type SensorStatus = 'connecting' | 'waiting_for_data' | 'streaming' | 'stalled' | 'disconnected' | 'error'
+export type SensorStatus = 'connecting' | 'waiting_for_data' | 'streaming' | 'stalled' | 'reconnecting' | 'disconnected' | 'error'
 export type ValidationState = 'valid' | 'flagged' | 'invalid'
 export type Channel = 'ax' | 'ay' | 'az' | 'gx' | 'gy' | 'gz' | 'amag' | 'gmag'
 
@@ -71,13 +71,14 @@ export interface SensorState {
   simulated: boolean
   status: SensorStatus
   error: SensorError | null
+  reconnecting?: boolean
   connected_at: number | null
   header_alias: string | null
   firmware_hint: string | null
   column_order_assumed: boolean
   last_diagnostic: string | null
   device_error: string | null
-  rates: { device_hz: number | null; arrival_hz: number | null; window_samples: number }
+  rates: { device_hz: number | null; arrival_hz: number | null; window_samples: number; max_arrival_gap_ms?: number | null }
   counters: {
     lines_total?: number
     bytes_total?: number
@@ -548,6 +549,7 @@ export interface Prediction {
   window_s: number
   hop_s: number
   device_t_us: number
+  windows_in_batch?: number
   rearmed: boolean
   streak: number
   suppressed: string | null
@@ -562,6 +564,8 @@ export interface Detection {
   at: number
   mapped_action: string | null
   outcome: string
+  reason?: string
+  latency_ms?: number
   simulated: boolean
   sensor_id: string
 }

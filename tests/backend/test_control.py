@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import time
 import pytest
 from pydantic import ValidationError
@@ -257,3 +258,74 @@ def test_mapping_profiles_and_simulation(api):
     assert simulated == {"label_id": None, "mapped": True, "action": {"type": "scroll", "notches": -3}, "description": "Would scroll down 3 notches", "executed": False, "simulated": True}
     unmapped = api.post("/api/mappings/simulate", {"label_id": "swipe_left"}).json()
     assert unmapped["mapped"] is False
+
+
+def test_hotkey_stop_from_its_own_thread_does_not_raise():
+    from app.control.hotkey import GlobalHotkey
+
+    hotkey = GlobalHotkey("ctrl+alt+backspace", lambda: None)
+    hotkey.thread = threading.current_thread()
+    hotkey.thread_id = 1
+    posted = []
+    hotkey._post_quit = lambda: posted.append(True)
+    hotkey.stop()
+    assert posted == [True] and hotkey.thread is None
+
+
+def test_emergency_stop_from_two_paths_is_logged_once():
+    svc, hub, _backend = make_service()
+    svc.arm("tab1", True)
+    svc.emergency_stop("websocket:tab1")
+    svc.emergency_stop("ui_button")
+    stops = [e for e in svc.activity.entries if "EMERGENCY STOP" in e[1][1]]
+    assert len(stops) == 1
+    assert svc.estop_reason == "websocket:tab1" and svc.estop_latched and not svc.armed
+    svc.stop()
+
+
+def test_gesture_cooldown_compares_when_the_gestures_happened():
+    svc, _hub, backend = make_service(cooldown=0.5)
+    svc.arm("tab1", True)
+    t0 = time.perf_counter() - 2.0
+    svc.submit("swipe_left", {"type": "key", "key": "left"}, "g1", event_time=t0)
+    wait_for(lambda: len(backend.calls) == 1)
+    # Delivered late and back to back, but performed 0.6 s apart: allowed.
+    svc.submit("swipe_left", {"type": "key", "key": "left"}, "g2", event_time=t0 + 0.6)
+    wait_for(lambda: len(backend.calls) == 2)
+    svc.submit("swipe_left", {"type": "key", "key": "left"}, "g3", event_time=t0 + 0.7)
+    wait_for(lambda: svc.history[-1]["detection_id"] == "g3")
+    assert len(backend.calls) == 2 and svc.history[-1]["reason"] == "cooldown"
+    svc.stop()
+
+
+def test_test_action_requires_arming_and_the_allowlist(api):
+    refused = api.post("/api/control/test-action", {"action": {"type": "hotkey", "modifiers": ["alt"], "key": "left"}, "label": "swipe_right"})
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "not_armed"
+    unsafe = api.post("/api/control/test-action", {"action": {"type": "hotkey", "modifiers": ["alt"], "key": "f4"}})
+    assert unsafe.status_code == 422
+
+
+def test_keyboard_events_carry_scan_codes_and_extended_flags():
+    from app.control.keyboard_win import KEYEVENTF_EXTENDEDKEY, key_downs
+
+    scan = {0x12: 0x38, 0x25: 0x4B, 0x11: 0x1D, 0x52: 0x13}.__getitem__
+    assert key_downs(["alt"], "left", scan) == [(0x12, 0x38, 0), (0x25, 0x4B, KEYEVENTF_EXTENDEDKEY)]
+    assert key_downs(["ctrl"], "r", scan) == [(0x11, 0x1D, 0), (0x52, 0x13, 0)]
+
+
+def test_keyboard_releases_modifiers_when_a_key_cannot_be_sent(monkeypatch):
+    from app.control import keyboard_win
+
+    sent = []
+
+    def fake_send(_user32, vk, scan, flags):
+        if vk == 0x25 and not flags & keyboard_win.KEYEVENTF_KEYUP:
+            raise OSError(5, "blocked")
+        sent.append((vk, flags))
+
+    monkeypatch.setattr(keyboard_win, "_send", fake_send)
+    monkeypatch.setattr(keyboard_win, "_dll", lambda: type("User32", (), {"MapVirtualKeyW": staticmethod(lambda vk, kind: 0)})())
+    monkeypatch.setattr(keyboard_win, "HOLD_S", 0)
+    with pytest.raises(OSError):
+        keyboard_win.press("left", ["alt"])
+    assert sent == [(0x12, 0), (0x12, keyboard_win.KEYEVENTF_KEYUP)]

@@ -10,12 +10,15 @@ from typing import Any, Callable
 from ..api.errors import AppError, conflict, not_found
 from .buffers import RingBuffer
 from .bus import SampleBus
+from .clock import ClockAlignment
 from .demo_device import DEMO_PREFIX, DemoSerial
 from .stream import Sample, StreamReader
 
 SENSOR_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 HANDS = ("left", "right", "unassigned")
-ACTIVE_STATUSES = ("connecting", "waiting_for_data", "streaming", "stalled")
+ACTIVE_STATUSES = ("connecting", "waiting_for_data", "streaming", "stalled", "reconnecting")
+FAST_RECONNECT_ATTEMPTS = 15
+RECONNECT_LOG_EVERY = 10
 FIRMWARE_HINTS = {
     "t_us": "Header t_us matches firmware/gesture_stream (documented: ±16 g, ±2000 dps)",
     "time_us": "Header time_us matches imu_capture.ino (documented: ±4 g, ±500 dps)",
@@ -40,7 +43,7 @@ class RateTracker:
                 self.entries.popleft()
             entries = list(self.entries)
         if len(entries) < 3:
-            return {"device_hz": None, "arrival_hz": None, "window_samples": len(entries)}
+            return {"device_hz": None, "arrival_hz": None, "window_samples": len(entries), "max_arrival_gap_ms": None}
         epoch = entries[-1][2]
         same = [e for e in entries if e[2] == epoch]
         device_hz = None
@@ -50,7 +53,9 @@ class RateTracker:
                 device_hz = (len(same) - 1) / span_s
         host_span_s = (entries[-1][0] - entries[0][0]) / 1e9
         arrival_hz = (len(entries) - 1) / host_span_s if host_span_s >= 0.5 else None
-        return {"device_hz": device_hz, "arrival_hz": arrival_hz, "window_samples": len(entries)}
+        # Samples read in the same USB transfer share a receive time, so this is the longest wait between deliveries.
+        max_gap_ns = max(b[0] - a[0] for a, b in zip(entries, entries[1:]))
+        return {"device_hz": device_hz, "arrival_hz": arrival_hz, "window_samples": len(entries), "max_arrival_gap_ms": max_gap_ns / 1e6}
 
 
 @dataclass
@@ -68,12 +73,14 @@ class SensorSession:
     demo: DemoSerial | None = None
     buffer: RingBuffer = field(default_factory=RingBuffer)
     rates: RateTracker = field(default_factory=RateTracker)
+    clock: ClockAlignment = field(default_factory=ClockAlignment)
     connected_at: float | None = None
     last_good_host_ns: int | None = None
     first_device_t_us: int | None = None
     last_device_t_raw: int | None = None
     last_epoch: int | None = None
     user_disconnected: bool = False
+    auto_reconnecting: bool = False
     reconnect_attempts: int = 0
     stalls: int = 0
     disconnects: int = 0
@@ -103,6 +110,8 @@ class SensorManager:
         stall_timeout_provider: Callable[[], float],
         opener: Callable[[str, int], Any] | None = None,
         health_interval_s: float = 0.5,
+        reconnect_delay_s: float = 2.0,
+        reconnect_max_delay_s: float = 5.0,
     ):
         self.bus = bus
         self.hub = hub
@@ -112,6 +121,8 @@ class SensorManager:
         self.stall_timeout_provider = stall_timeout_provider
         self.opener = opener
         self.health_interval_s = health_interval_s
+        self.reconnect_delay_s = reconnect_delay_s
+        self.reconnect_max_delay_s = reconnect_max_delay_s
         self.sessions: dict[str, SensorSession] = {}
         self.lock = threading.RLock()
         self.listeners: list[Listener] = []
@@ -196,7 +207,7 @@ class SensorManager:
         self.publish_connections()
         return session
 
-    def _start_reader(self, session: SensorSession) -> None:
+    def _start_reader(self, session: SensorSession, status: str = "connecting") -> None:
         if session.simulated:
             demo = DemoSerial(**session.demo_options)
             session.demo = demo
@@ -206,8 +217,10 @@ class SensorManager:
             opener = lambda: self._open_serial(port, baud)
         session.buffer = RingBuffer()
         session.rates = RateTracker()
-        session.status = "connecting"
-        session.error = None
+        session.clock = ClockAlignment()
+        session.status = status
+        if status != "reconnecting":
+            session.error = None
         session.user_disconnected = False
         session.last_good_host_ns = None
         session.first_device_t_us = None
@@ -235,6 +248,7 @@ class SensorManager:
         session = self.get(sensor_id)
         reader = session.reader
         session.user_disconnected = True
+        session.auto_reconnecting = False
         if reader is not None:
             reader.stop()
             if reader is not threading.current_thread():
@@ -257,6 +271,7 @@ class SensorManager:
 
     def reconnect(self, sensor_id: str) -> SensorSession:
         session = self.get(sensor_id)
+        keep_retrying = session.auto_reconnecting
         if session.active:
             self.disconnect(sensor_id, reason="reconnect")
         workspace = self.workspace_provider()
@@ -266,7 +281,8 @@ class SensorManager:
             owner = self.owned_ports().get(session.port)
             if owner is not None and owner != sensor_id:
                 raise conflict("port_owned", f"{session.port} is already owned by sensor '{owner}'")
-            self._start_reader(session)
+            session.auto_reconnecting = keep_retrying
+            self._start_reader(session, status="reconnecting" if keep_retrying else "connecting")
         self.activity.info("sensor", f"Reconnecting {sensor_id} on {session.port}", sensor_id=sensor_id)
         self.publish_connections()
         return session
@@ -302,6 +318,7 @@ class SensorManager:
             return
         session.buffer.append(batch)
         session.rates.add(batch)
+        session.clock.add(batch)
         good_rows = []
         for s in batch:
             session.total_samples += 1
@@ -329,11 +346,14 @@ class SensorManager:
             return
         sid = session.sensor_id
         if event == "opened":
+            resumed = session.auto_reconnecting
             session.status = "waiting_for_data"
             session.connected_at = time.time()
+            session.auto_reconnecting = False
             session.reconnect_attempts = 0
-            self.activity.info("sensor", f"{sid} port opened; waiting for data", sensor_id=sid)
-            self._notify("connected", sid)
+            session.error = None
+            self.activity.info("sensor", f"{sid} reconnected on {session.port}; waiting for data" if resumed else f"{sid} port opened; waiting for data", sensor_id=sid)
+            self._notify("connected", sid, {"resumed": resumed})
         elif event == "header":
             session.header_alias = data.get("alias")
             self.activity.info("sensor", f"{sid} sent header '{session.header_alias}' (device boot or reset)", sensor_id=sid)
@@ -343,17 +363,29 @@ class SensorManager:
                 session.device_error = data.get("text")
                 self.activity.error("sensor", f"{sid} device reported: {data.get('text')}", sensor_id=sid)
         elif event == "open_failed":
-            session.status = "error"
             session.error = data.get("error")
-            self.activity.error("sensor", f"{sid} could not open {session.port}: {session.error.get('message') if session.error else ''}", sensor_id=sid, error=session.error)
-            self._notify("open_failed", sid, data)
+            message = session.error.get("message") if session.error else ""
+            if session.auto_reconnecting and not session.user_disconnected:
+                session.status = "reconnecting"
+                if session.reconnect_attempts % RECONNECT_LOG_EVERY == 1:
+                    self.activity.warning("sensor", f"{sid}: {session.port} is not back yet ({message}); still retrying", sensor_id=sid, error=session.error)
+                self._notify("open_failed", sid, data)
+                self._schedule_reconnect(session)
+            else:
+                session.status = "error"
+                self.activity.error("sensor", f"{sid} could not open {session.port}: {message}", sensor_id=sid, error=session.error)
+                self._notify("open_failed", sid, data)
         elif event == "lost":
-            session.status = "disconnected"
+            retry = bool(self.auto_reconnect_provider()) and not session.user_disconnected
+            session.status = "reconnecting" if retry else "disconnected"
+            session.auto_reconnecting = retry
+            session.reconnect_attempts = 0
             session.error = data.get("error")
             session.disconnects += 1
-            self.activity.warning("sensor", f"{sid} connection lost", sensor_id=sid, error=session.error)
+            follow_up = "reconnecting automatically" if retry else "use Reconnect on Sensor Connections, or turn on Auto-reconnect in Settings"
+            self.activity.warning("sensor", f"{sid} lost its USB connection; {follow_up}", sensor_id=sid, error=session.error)
             self._notify("lost", sid, data)
-            if self.auto_reconnect_provider() and not session.user_disconnected:
+            if retry:
                 self._schedule_reconnect(session)
         elif event == "closed":
             if not session.user_disconnected:
@@ -362,26 +394,37 @@ class SensorManager:
         self.publish_connections()
 
     def _schedule_reconnect(self, session: SensorSession) -> None:
-        if session.reconnect_attempts >= 10:
-            self.activity.warning("sensor", f"Auto-reconnect gave up for {session.sensor_id} after 10 attempts", sensor_id=session.sensor_id)
+        """Retry until the port opens again or the user disconnects: every reconnect_delay_s at first, then every reconnect_max_delay_s."""
+        if self._stop.is_set() or session.user_disconnected:
             return
         session.reconnect_attempts += 1
         attempt = session.reconnect_attempts
+        delay = self.reconnect_delay_s if attempt <= FAST_RECONNECT_ATTEMPTS else self.reconnect_max_delay_s
 
         def retry() -> None:
-            if self._stop.is_set() or session.user_disconnected or session.active:
+            if self._stop.is_set() or session.user_disconnected or not session.auto_reconnecting:
                 return
             if self.sessions.get(session.sensor_id) is not session:
                 return
-            self.activity.info("sensor", f"Auto-reconnect attempt {attempt} for {session.sensor_id}", sensor_id=session.sensor_id)
+            sid = session.sensor_id
+            if not self.auto_reconnect_provider():
+                session.auto_reconnecting = False
+                session.status = "disconnected"
+                self.activity.info("sensor", f"Auto-reconnect was turned off; stopped retrying {sid}", sensor_id=sid)
+                self._notify("disconnected", sid, {"reason": "auto_reconnect_off"})
+                self.publish_connections()
+                return
+            if attempt == 1 or attempt % RECONNECT_LOG_EVERY == 0:
+                self.activity.info("sensor", f"Auto-reconnect attempt {attempt} for {sid} on {session.port}", sensor_id=sid)
             with self.lock:
-                if self.owned_ports().get(session.port):
+                owner = self.owned_ports().get(session.port)
+                if owner is not None and owner != sid:
+                    self._schedule_reconnect(session)
                     return
-                self._start_reader(session)
-                session.reconnect_attempts = attempt
+                self._start_reader(session, status="reconnecting")
             self.publish_connections()
 
-        timer = threading.Timer(2.0, retry)
+        timer = threading.Timer(delay, retry)
         timer.daemon = True
         timer.start()
 
@@ -426,6 +469,7 @@ class SensorManager:
             "simulated": session.simulated,
             "status": session.status,
             "error": session.error,
+            "reconnecting": session.auto_reconnecting,
             "connected_at": session.connected_at,
             "header_alias": session.header_alias,
             "firmware_hint": FIRMWARE_HINTS.get(session.header_alias or "", None),

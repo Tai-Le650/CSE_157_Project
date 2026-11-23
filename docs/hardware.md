@@ -14,16 +14,29 @@
 | Header | `t_us,ax,ay,az,gx,gy,gz`, printed **once at boot** | The board does not always reset when the port opens, so the header is often missed. Headerless 7-field lines are accepted, and the sensor card says the column order is assumed |
 | Timestamp | `micros()` (32-bit) | Wraps every 2³² µs ≈ 71.6 minutes. The classifier unwraps it (tested with fixtures only, not on hardware yet) |
 | IMU output data rate | 104 Hz | |
-| Polling | every 10 ms | About 100 rows/s on the serial port. The app reports the rate it measures from device timestamps, not 104 Hz |
+| Polling | every 10 ms on a fixed schedule | About 100 rows/s on the serial port. The app reports the rate it measures from device timestamps, not 104 Hz |
+| Sending | queued lines go out in short groups, each followed by at least 15 ms of serial silence | Rows reach the PC about 15–40 ms after they are measured (see below) |
 | Ranges | ±16 g, ±2000 deg/s | |
 | Decimals | 3 | |
 | Startup failure | `ERROR: IMU initialization failed`, repeated every second | Shown as a device error on the sensor card |
 
 The firmware has no sequence numbers, so dropped samples can only be estimated from timestamp gaps. The app reports measured invalid counts and estimated drops separately.
 
+### Why the firmware sends in groups (USB bridge timing)
+
+The MG24 has no USB of its own. A SAMD11 chip on the board bridges its serial port to USB, and that chip's firmware (free-dap) forwards serial bytes in 64-byte USB packets. It sends a partly filled packet only after **10 ms without serial traffic**. A sketch that prints one line every 10 ms never leaves that much silence, so the bridge only ever sends full packets, and Windows completes a read only when its 4 KB buffer is full. Measured on this project's board running `imu_capture.ino`: rows arrived in 4 KB chunks (about 70 rows) every **0.67–0.70 s**, in every saved recording and in a live read of COM5.
+
+Effects before the fix: gestures acted 0.3–0.7 s late; Live Recognition saw a new window position only every 0.7 s; and the recorder, which used to select a trial's rows by arrival time, saved trials that started about 0.7 s before the GO cue, so 50 of 200 saved gesture trials ended mid-gesture. The app now selects trial rows and recognition windows by the sensor's own timestamps (mapped to the PC clock from the fastest-arriving samples), so it stays correct even with bursty delivery. The firmware change removes the delay itself.
+
+Check delivery after flashing: `.\.venv\Scripts\python.exe src\check_stream.py --port COM5` prints the largest gap between received rows (it should be well under 100 ms), and the sensor card shows **Arrival gap** with a warning above 150 ms. If gaps stay large, increase `QUIET_US` in the sketch.
+
+### USB drops
+
+Windows reports `ClearCommError failed … The device does not recognize the command` when the board's USB device disappears (cable or connector, USB port, power, or the bridge chip resetting). The COM port can stay missing for many seconds. The app shows **USB connection dropped**; with auto-reconnect on (the default) it keeps retrying (every 2 s, then every 5 s) until the port returns, and Live Recognition resumes on its own. PC control stays disarmed until you arm it again. If drops are frequent, try another data cable, plug the board straight into the PC (no hub), and strain-relieve the cable on the wrist strap.
+
 ### Other sketches in the project folder (reference only)
 
-- `imu_capture/imu_capture.ino`: header `time_us,…`, a 9615 µs schedule (about 104 Hz), ±4 g / ±500 deg/s, 4 decimals, and it skips catch-up samples. Its three recordings measure a median of 104.01 Hz, with 1–3 corrupted timestamps each (see [validation-repair.md](validation-repair.md)).
+- `imu_capture/imu_capture.ino`: header `time_us,…`, a 9615 µs schedule (about 104 Hz), ±4 g / ±500 deg/s, 4 decimals, and it skips catch-up samples. Its three recordings measure a median of 104.01 Hz, with 1–3 corrupted timestamps each (see [validation-repair.md](validation-repair.md)). It prints one line per sample, so its data reaches the PC in ~0.7 s bursts (see above), and fast twists and flicks exceed its ±500 deg/s range.
 - Lab 5 data (`Project Proposal Report/Le_Tai_lab05/data`) measures 104.00 Hz for both 104 Hz and 416 Hz output data rates, because that sketch also polls on a fixed schedule.
 - The app accepts files from both sketches, but a dataset mixing very different rates is flagged.
 
@@ -34,7 +47,7 @@ The firmware has no sequence numbers, so dropped samples can only be estimated f
 3. The card should show *streaming*, a device rate near 100 Hz, and counters for lines, samples, malformed lines and clock events.
 4. Strap the board firmly in the same position every session. Start a **new recording session** in the Gesture Recorder every time you re-mount it; evaluation keeps sessions apart.
 
-Unplugging the board marks it *disconnected* and disarms PC control. Auto-reconnect (Settings, off by default) retries every 2 s and never re-arms.
+Unplugging the board (or a USB drop) disarms PC control. With auto-reconnect (Settings → Acquisition, on by default) the card shows *reconnecting* and the app retries until the port returns; Live Recognition then resumes, but PC control is never re-armed automatically. With auto-reconnect off, the card shows *disconnected* and Live Recognition stops.
 
 ## Two sensors
 

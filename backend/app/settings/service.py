@@ -14,7 +14,7 @@ SETTINGS_KEY = "app"
 class AcquisitionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     default_baud: int = Field(115200, ge=300, le=4_000_000, description="Must match the firmware's Serial.begin() value (115200 in the included sketches).")
-    auto_reconnect: bool = Field(False, description="Retry a lost serial connection every 2 s. Never re-arms PC control.")
+    auto_reconnect: bool = Field(True, description="Keep retrying a lost serial connection (every 2 s, later every 5 s) until the board is back; Live Recognition then resumes by itself. Never re-arms PC control.")
     stall_timeout_s: float = Field(1.5, ge=0.3, le=30, description="No valid samples for this long marks the sensor as stalled.")
 
 

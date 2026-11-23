@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
-from conftest import wait_for
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import BASE_URL, Api, BurstyStream, FlakyPorts, wait_for
 
 
 def record_trials(api, label="swipe_left", trials=2, duration=1.0, sensor="DEMO-1"):
@@ -89,3 +93,37 @@ def test_recording_requires_streaming_sensor_and_enabled_label(api):
     disabled = api.post("/api/recorder/trials", {"label_id": "circle", "sensor_ids": ["DEMO-1"]})
     assert disabled.status_code == 409
     assert disabled.json()["error"]["code"] == "label_not_enabled"
+
+
+@pytest.fixture
+def bursty_api(app_factory):
+    ports = FlakyPorts()
+    app = app_factory(serial_opener=ports)
+    with TestClient(app, base_url=BASE_URL) as client:
+        api = Api(client)
+        api.post("/api/sensors", {"sensor_id": "S1", "port": "COM5"})
+        api.stream = BurstyStream(wait_for(lambda: ports.ports and ports.ports[0]))
+        api.stream.start()
+        yield api
+        api.stream.stop()
+
+
+def test_trials_follow_the_sensor_clock_when_usb_delivers_bursts(bursty_api):
+    api = bursty_api
+    wait_for(lambda: api.get("/api/sensors/S1").json()["status"] == "streaming", timeout=5)
+    wait_for(lambda: api.container.sensors.sessions["S1"].clock.fit()["ready"], timeout=8)
+    response = api.post("/api/recorder/trials", {"label_id": "swipe_left", "sensor_ids": ["S1"], "duration_s": 1.0, "countdown_s": 0.2, "trials": 1, "pause_s": 0})
+    assert response.status_code == 200, response.text
+    wait_for(lambda: api.get("/api/recorder").json()["state"]["phase"] == "recording", interval=0.005)
+    go = time.perf_counter_ns()
+    api.stream.move(go + 300_000_000, go + 600_000_000)
+    wait_for(lambda: not api.get("/api/recorder").json()["state"]["active"], timeout=10)
+    trial = api.get("/api/recorder").json()["staging"][0]
+    # 1.0 s at 100 Hz, rather than whole 0.7 s USB bursts selected by arrival time
+    assert 90 <= trial["sample_count"] <= 110
+    assert api.container.recorder._staging[trial["staging_id"]]["provenance"]["recorder"]["alignment"]["method"] == "device_clock"
+    preview = api.get(f"/api/recorder/staging/{trial['staging_id']}/preview").json()
+    moving = [t for t, gz in zip(preview["t_s"], preview["channels"]["gz"]) if abs(gz) > 100]
+    assert moving, "the motion must be inside the trial"
+    # The motion happened 0.3-0.6 s after GO and must appear there, not shifted by the USB delay.
+    assert 0.2 <= moving[0] <= 0.4 and 0.5 <= moving[-1] <= 0.7

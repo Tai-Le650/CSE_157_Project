@@ -102,6 +102,8 @@ class AppConfig:
     health_interval_s: float = 0.5
     ui_flush_interval_s: float = 0.05
     stall_timeout_s: float = 1.5
+    reconnect_delay_s: float = 2.0
+    reconnect_max_delay_s: float = 5.0
     training_start_method: str = "spawn"
     log_to_file: bool = True
     hosted: bool = False

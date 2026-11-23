@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
+import serial
 from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +22,7 @@ BASE_URL = "http://127.0.0.1:8000"
 ORIGIN = "http://127.0.0.1:5173"
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REFERENCE_RECORDINGS = ROOT.parent / "imu_capture" / "recordings"
+WINDOWS_USB_DROP = "ClearCommError failed (PermissionError(13, 'The device does not recognize the command.', None, 22))"
 
 
 def wait_for(predicate, timeout: float = 5.0, interval: float = 0.02):
@@ -117,3 +120,101 @@ def receive_until(ws, predicate, limit: int = 400):
         if predicate(message):
             return message
     raise AssertionError("Expected WebSocket message not received")
+
+
+class DroppingPort:
+    """Streams what the test writes until drop(), then fails like pyserial on Windows when the USB device vanishes."""
+
+    def __init__(self):
+        self.data = bytearray()
+        self.dropped = False
+
+    def write(self, data: bytes) -> None:
+        self.data.extend(data)
+
+    def drop(self) -> None:
+        self.dropped = True
+
+    def _check(self) -> None:
+        if self.dropped:
+            raise serial.SerialException(WINDOWS_USB_DROP)
+
+    @property
+    def in_waiting(self) -> int:
+        self._check()
+        return len(self.data)
+
+    def read(self, size: int = 1) -> bytes:
+        self._check()
+        if not self.data:
+            time.sleep(0.01)
+            return b""
+        chunk = bytes(self.data[:size])
+        del self.data[:size]
+        return chunk
+
+    def close(self) -> None:
+        pass
+
+
+class FlakyPorts:
+    """Opens DroppingPorts; after a drop the COM port is missing for `missing_opens` attempts, as when Windows re-enumerates the board."""
+
+    def __init__(self, missing_opens: int = 3):
+        self.ports: list[DroppingPort] = []
+        self.missing_opens = missing_opens
+        self.failed_opens = 0
+
+    def __call__(self, port: str, baud: int):
+        if self.ports and self.ports[-1].dropped and self.failed_opens < self.missing_opens:
+            self.failed_opens += 1
+            raise serial.SerialException(f"could not open port '{port}': FileNotFoundError(2, 'The system cannot find the file specified.', None, 2)")
+        handle = DroppingPort()
+        self.ports.append(handle)
+        return handle
+
+
+class BurstyStream(threading.Thread):
+    """Feeds a port like the XIAO MG24's USB bridge: a sample is measured every 10 ms but lines arrive in bursts.
+
+    Device timestamps follow the host clock, so a test can make the sensor "move" (gz = 300 deg/s) during a
+    perf_counter_ns interval and check where that motion lands.
+    """
+
+    def __init__(self, port, burst_s: float = 0.7, start_us: int = 1_000_000):
+        super().__init__(daemon=True)
+        self.port = port
+        self.burst_ns = int(burst_s * 1e9)
+        self.start_us = start_us
+        self.motion: list[tuple[int, int]] = []
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+
+    def move(self, start_ns: int, end_ns: int) -> None:
+        with self.lock:
+            self.motion.append((start_ns, end_ns))
+
+    def run(self) -> None:
+        t0 = time.perf_counter_ns()
+        k = 0
+        pending: list[str] = []
+        next_flush = t0 + self.burst_ns
+        while not self.stop_event.is_set():
+            now = time.perf_counter_ns()
+            while t0 + k * 10_000_000 <= now:
+                measured = t0 + k * 10_000_000
+                with self.lock:
+                    moving = any(a <= measured <= b for a, b in self.motion)
+                gz = 300.0 if moving else 0.5
+                pending.append(f"{self.start_us + (measured - t0) // 1000},0.010,-0.020,0.990,0.50,-1.10,{gz:.2f}\n")
+                k += 1
+            if now >= next_flush:
+                if pending:
+                    self.port.write("".join(pending).encode())
+                    pending.clear()
+                next_flush += self.burst_ns
+            time.sleep(0.002)
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self.join(timeout=2)
