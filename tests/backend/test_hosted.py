@@ -10,6 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app.api.deps import get_container
 from app.main import create_app
+from app.sensors.browser_device import BURST_BYTES, MAX_FRAME_BYTES
 from app.settings.config import AppConfig, HostedLimits, hosted_config
 from app.settings.paths import AppPaths
 from conftest import wait_for
@@ -17,6 +18,11 @@ from conftest import wait_for
 HOST = "testserver"
 ORIGIN = f"http://{HOST}"
 STATELESS_GETS = {"/api/health", "/api/training/features", "/api/control/allowlist", "/api/mappings/allowlist", "/api/advanced/sound/requirements"}
+HEADER = b"t_us,ax,ay,az,gx,gy,gz\n"
+
+
+def firmware_lines(n: int, start_us: int = 1_000_000) -> bytes:
+    return "".join(f"{start_us + i * 10_000},0.010,-0.020,0.990,0.50,-1.10,0.30\n" for i in range(n)).encode()
 
 
 def make_hosted_app(tmp_path: Path, **limits):
@@ -56,6 +62,19 @@ class Visitor:
     def ws(self, origin: str | None = ORIGIN):
         return self.client.websocket_connect(f"ws://{HOST}/ws?token={self.token}", headers={"origin": origin} if origin else {})
 
+    def serial(self, sensor_id: str, origin: str | None = ORIGIN, token: str | None = None):
+        return self.client.websocket_connect(f"ws://{HOST}/ws/serial/{sensor_id}?token={token or self.token}", headers={"origin": origin} if origin else {})
+
+    def enable_demo(self):
+        response = self.post("/api/settings/demo-mode", {"enabled": True, "confirm": True})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def connect_board(self, sensor_id: str = "S1"):
+        response = self.post("/api/sensors", {"sensor_id": sensor_id, "browser": True, "hand": "right"})
+        assert response.status_code == 201, response.text
+        return response.json()
+
 
 def error_code(response) -> str:
     return response.json()["error"]["code"]
@@ -69,15 +88,15 @@ def hosted(tmp_path):
     return factory
 
 
-def test_each_visitor_gets_a_private_demo_sandbox(hosted):
+def test_each_visitor_gets_a_private_sandbox_that_starts_in_real_board_mode(hosted):
     with hosted() as client:
         a, b = Visitor(client), Visitor(client)
         assert a.token != b.token
         assert a.session["hosted"] is True
         assert a.session["limits"]["max_sandboxes"] == HostedLimits().max_sandboxes
         for visitor in (a, b):
-            assert visitor.get("/api/settings").json()["demo_mode"] is True
-            assert visitor.get("/api/status").json()["workspace"] == "demo"
+            assert visitor.get("/api/settings").json()["demo_mode"] is False
+            assert visitor.get("/api/status").json()["workspace"] == "real"
         created = a.post("/api/labels", {"label_id": "only_a", "display_name": "Only A"})
         assert created.status_code in (200, 201), created.text
         assert "only_a" in {label["label_id"] for label in a.get("/api/labels").json()}
@@ -125,32 +144,148 @@ def test_only_same_origin_requests_are_accepted(hosted):
         with a.ws() as ws:
             hello = ws.receive_json()
         assert hello["type"] == "hello"
-        assert hello["data"]["snapshot"]["status"]["workspace"] == "demo"
+        assert hello["data"]["snapshot"]["status"]["workspace"] == "real"
 
 
 def test_local_only_features_are_refused_online(hosted):
     with hosted() as client:
         a = Visitor(client)
         for response in (
-            a.post("/api/settings/demo-mode", {"enabled": False, "confirm": True}),
             a.put("/api/settings/storage", {"data_dir": str(Path.home())}),
             a.post("/api/models/any/trust", {"confirm": True}),
+            a.post("/api/sensors", {"sensor_id": "board", "port": "COM5"}),
+            a.post("/api/imports/known", {"keys": ["lab05"]}),
+            a.post("/api/imports/legacy/rescan"),
+            client.post("/api/imports/upload", files={"file": ("trial.csv", HEADER + firmware_lines(20), "text/csv")}, headers=a.headers),
         ):
             assert response.status_code == 403, response.text
             assert error_code(response) == "not_available_online"
         assert a.get("/api/ports").json() == []
-        real = a.post("/api/sensors", {"sensor_id": "board", "port": "COM5"})
-        assert real.status_code == 409
-        assert error_code(real) == "demo_mode_blocks_real_ports"
+        assert a.get("/api/imports/known").json() == []
+        with pytest.raises(PermissionError):
+            a.sandbox.container.config.serial_opener("/dev/ttyS0", 115200)
+        a.enable_demo()
         fast = a.post("/api/sensors", {"sensor_id": "1", "simulated": True, "demo_rate_hz": 400})
         assert fast.status_code == 422
         assert error_code(fast) == "rate_limit_online"
-        assert a.get("/api/settings").json()["demo_mode"] is True
+
+
+def test_demo_mode_can_be_switched_on_and_off_online(hosted):
+    with hosted() as client:
+        a = Visitor(client)
+        assert a.enable_demo()["demo_mode"] is True
+        assert a.get("/api/status").json()["workspace"] == "demo"
+        board = a.post("/api/sensors", {"sensor_id": "S1", "browser": True})
+        assert board.status_code == 409
+        assert error_code(board) == "demo_mode_blocks_real_ports"
+        off = a.post("/api/settings/demo-mode", {"enabled": False, "confirm": True})
+        assert off.status_code == 200, off.text
+        assert off.json()["demo_mode"] is False
+        assert a.get("/api/status").json()["workspace"] == "real"
+
+
+def test_actions_stay_simulated_online_with_a_real_board(hosted):
+    with hosted() as client:
+        a = Visitor(client)
+        control = a.get("/api/control").json()
+        assert (control["workspace"], control["simulated_actions"]) == ("real", True)
+
+
+def test_a_board_relayed_by_the_browser_streams_like_a_com_port(hosted):
+    with hosted() as client:
+        a = Visitor(client)
+        sensor = a.connect_board("S1")
+        assert (sensor["port"], sensor["browser"], sensor["simulated"], sensor["workspace"]) == ("browser://S1", True, False, "real")
+        lines = firmware_lines(150)
+        with a.serial("S1") as relay:
+            relay.send_bytes(HEADER)
+            for start in range(0, len(lines), 1500):
+                relay.send_bytes(lines[start:start + 1500])
+            # Parsed lines are counted at once, but samples reach the totals with the reader's next batch.
+            state = wait_for(lambda: (s := a.get("/api/sensors/S1").json())["counters"]["samples_parsed"] == 150 and s["totals"]["valid_samples"] >= 140 and s["rates"]["device_hz"] and s, timeout=10)
+            assert state["status"] == "streaming"
+            assert state["header_alias"] == "t_us"
+            assert state["counters"]["malformed_total"] == 0
+            assert abs(state["rates"]["device_hz"] - 100) < 2
+            assert a.sandbox.sockets
+        lost = wait_for(lambda: (s := a.get("/api/sensors/S1").json())["status"] == "disconnected" and s)
+        assert lost["error"]["code"] == "browser_disconnected"
+        assert lost["reconnecting"] is False
+        assert a.post("/api/sensors/S1/reconnect").status_code == 200
+        with a.serial("S1") as relay:
+            relay.send_bytes(firmware_lines(60, start_us=5_000_000))
+            wait_for(lambda: a.get("/api/sensors/S1").json()["status"] == "streaming")
+
+
+def test_the_serial_relay_needs_a_live_token_the_same_origin_and_a_connected_board(hosted):
+    with hosted() as client:
+        a = Visitor(client)
+        a.connect_board("S1")
+        for options, reason in (({"token": "nope"}, "invalid_session_token"), ({"origin": "http://evil.example"}, "origin_rejected")):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                with a.serial("S1", **options) as relay:
+                    relay.receive_bytes()
+            assert (closed.value.code, closed.value.reason) == (1008, reason)
+        a.enable_demo()
+        demo = a.post("/api/sensors", {"sensor_id": "1", "simulated": True}).json()["sensor_id"]
+        for sensor_id, reason in (("S1", "not_found"), ("nope", "not_found"), (demo, "not_a_browser_sensor")):
+            with pytest.raises(WebSocketDisconnect) as closed:
+                with a.serial(sensor_id) as relay:
+                    relay.receive_bytes()
+            assert (closed.value.code, closed.value.reason) == (1008, reason)
+
+
+def test_the_serial_relay_refuses_a_disconnected_board(hosted):
+    with hosted() as client:
+        a = Visitor(client)
+        a.connect_board("S1")
+        assert a.post("/api/sensors/S1/disconnect").status_code == 200
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with a.serial("S1") as relay:
+                relay.receive_bytes()
+        assert (closed.value.code, closed.value.reason) == (1008, "sensor_not_connected")
+
+
+@pytest.mark.parametrize(("frames", "reason"), [
+    ([MAX_FRAME_BYTES + 1], "frame_too_large"),
+    ([MAX_FRAME_BYTES] * (BURST_BYTES // MAX_FRAME_BYTES + 1), "too_much_data"),
+])
+def test_the_serial_relay_closes_when_a_page_sends_too_much(hosted, frames, reason):
+    with hosted() as client:
+        a = Visitor(client)
+        a.connect_board("S1")
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with a.serial("S1") as relay:
+                for size in frames:
+                    relay.send_bytes(b"0" * size)
+                relay.receive_bytes()
+        assert (closed.value.code, closed.value.reason) == (1008, reason)
+        lost = wait_for(lambda: (s := a.get("/api/sensors/S1").json())["status"] == "disconnected" and s)
+        assert lost["error"]["code"] == "browser_disconnected"
+
+
+def test_a_new_relay_for_the_same_board_replaces_the_old_one(hosted):
+    with hosted() as client:
+        a = Visitor(client)
+        a.connect_board("S1")
+        with a.serial("S1") as first:
+            first.send_bytes(HEADER + firmware_lines(50))
+            wait_for(lambda: a.get("/api/sensors/S1").json()["status"] == "streaming")
+            with a.serial("S1") as second:
+                first.send_bytes(firmware_lines(10, start_us=1_500_000))
+                with pytest.raises(WebSocketDisconnect) as replaced:
+                    first.receive_bytes()
+                assert (replaced.value.code, replaced.value.reason) == (1000, "sensor_disconnected")
+                second.send_bytes(firmware_lines(50, start_us=1_500_000))
+                state = wait_for(lambda: (s := a.get("/api/sensors/S1").json())["counters"]["samples_parsed"] == 100 and s)
+                assert state["status"] == "streaming"
+        wait_for(lambda: a.get("/api/sensors/S1").json()["status"] == "disconnected")
 
 
 def test_a_sandbox_streams_a_simulated_sensor_and_caps_the_sensor_count(hosted):
     with hosted(max_sensors=1) as client:
         a = Visitor(client)
+        a.enable_demo()
         first = a.post("/api/sensors", {"sensor_id": "1", "simulated": True, "demo_rate_hz": 100})
         assert first.status_code == 201, first.text
         sensor_id = first.json()["sensor_id"]
@@ -169,13 +304,14 @@ def test_new_sandboxes_start_with_recognition_settings_sized_for_the_server(host
 def test_streaming_sensors_are_capped_across_all_visitors(hosted):
     with hosted(max_streaming_sensors=1) as client:
         a, b = Visitor(client), Visitor(client)
+        a.enable_demo()
         first = a.post("/api/sensors", {"sensor_id": "1", "simulated": True})
         assert first.status_code == 201, first.text
-        busy = b.post("/api/sensors", {"sensor_id": "1", "simulated": True})
+        busy = b.post("/api/sensors", {"sensor_id": "S1", "browser": True})
         assert busy.status_code == 409
         assert error_code(busy) == "server_busy_sensors"
         assert a.post(f"/api/sensors/{first.json()['sensor_id']}/disconnect").status_code == 200
-        assert b.post("/api/sensors", {"sensor_id": "1", "simulated": True}).status_code == 201
+        b.connect_board("S1")
 
 
 def test_sensors_pause_after_a_minute_without_an_open_tab(hosted):
@@ -184,6 +320,7 @@ def test_sensors_pause_after_a_minute_without_an_open_tab(hosted):
         away, watching = Visitor(client), Visitor(client)
         sensor = {}
         for visitor in (away, watching):
+            visitor.enable_demo()
             response = visitor.post("/api/sensors", {"sensor_id": "1", "simulated": True})
             assert response.status_code == 201, response.text
             sensor[visitor.token] = response.json()["sensor_id"]
@@ -314,6 +451,8 @@ def test_only_hosted_mode_listens_beyond_this_pc(tmp_path, monkeypatch):
     monkeypatch.setenv("PORT", "12345")
     config = hosted_config(AppPaths.isolated(tmp_path))
     assert (config.host, config.port, config.enable_os_control, config.enable_global_hotkey) == ("0.0.0.0", 12345, False, False)
+    with pytest.raises(PermissionError):
+        config.serial_opener("COM5", 115200)
     assert AppConfig(paths=AppPaths.isolated(tmp_path), bind_host="0.0.0.0").host == "127.0.0.1"
 
 

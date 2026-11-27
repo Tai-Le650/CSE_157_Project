@@ -15,8 +15,9 @@ from ..wiring import SERVICE_ROUTERS
 from .sandboxes import SandboxRegistry
 
 HOSTED_DESCRIPTION = (
-    "Public online demo of Gesture-to-PC (CSE 157, UC Merced). Demo Mode only: every visitor gets a private, "
-    "temporary sandbox with simulated sensors and simulated keyboard/mouse actions."
+    "Public online version of Gesture-to-PC (CSE 157, UC Merced). Every visitor gets a private, temporary sandbox. "
+    "A real board is read by the visitor's browser (Web Serial) and relayed over /ws/serial/{sensor_id}, or Demo Mode "
+    "simulates the sensors. Keyboard/mouse actions are always simulated."
 )
 
 

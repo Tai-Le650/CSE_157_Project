@@ -20,7 +20,7 @@ PROTECTED_KEYS = {"demo_mode"}
 
 def refuse_online(c: Container, what: str) -> None:
     if c.config.hosted:
-        raise AppError("not_available_online", f"{what} is not available in the online demo. Run Gesture-to-PC on your own PC to use it.", 403)
+        raise AppError("not_available_online", f"{what} is not available online. Run Gesture-to-PC on your own PC to use it.", 403)
 
 
 @router.get("", response_model=AppSettings, summary="Read persisted settings")
@@ -42,7 +42,6 @@ def patch_settings(body: SettingsPatch, c: Container) -> AppSettings:
 
 @router.post("/demo-mode", response_model=AppSettings, summary="Switch between real and Demo Mode", description="Disconnects all sensors, stops recognition and disarms PC control. Requires confirm=true and no active recording or training.")
 def set_demo_mode(body: DemoModeRequest, c: Container) -> AppSettings:
-    refuse_online(c, "Turning Demo Mode off")
     current = c.settings.current.demo_mode
     if body.enabled == current:
         return c.settings.current
@@ -61,7 +60,13 @@ def set_demo_mode(body: DemoModeRequest, c: Container) -> AppSettings:
     for sensor_id in list(c.sensors.sessions):
         c.sensors.remove(sensor_id)
     updated = c.settings.update({"demo_mode": body.enabled, "selected_model_id": None, "selected_sensor_id": None})
-    c.activity.warning("system", "Demo Mode ON — simulated sensors only, all OS actions simulated" if body.enabled else "Demo Mode OFF — real sensors and real PC control available")
+    if body.enabled:
+        message = "Demo Mode ON — simulated sensors only, all OS actions simulated"
+    elif c.config.hosted:
+        message = "Demo Mode OFF — connect a real board through the browser; actions stay simulated online"
+    else:
+        message = "Demo Mode OFF — real sensors and real PC control available"
+    c.activity.warning("system", message)
     return updated
 
 

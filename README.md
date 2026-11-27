@@ -17,12 +17,12 @@ cd frontend; npm install; npm run build; cd ..
 - **PC control is off by default.** It must be allowed in Settings and then armed explicitly; Emergency Stop works from the button, Shift+Esc, and Ctrl+Alt+Backspace while armed.
 - **One program per COM port:** close the CLI scripts and Arduino Serial Monitor before connecting a board in the app.
 - **Status:** the software is complete and tested (backend, frontend unit and end-to-end tests, Demo Mode). Use with a real board showed that the board's USB bridge delivers data in ~0.7 s bursts and that its USB connection can drop; the app now aligns recordings and recognition to the sensor's own timestamps, reconnects and resumes recognition automatically, and the updated `firmware/gesture_stream` sketch removes the delivery delay (see [docs/hardware.md](docs/hardware.md)). Sound activation with real hardware and Bluetooth LE need firmware that does not exist yet.
-- **Online demo:** a Demo-Mode-only copy can run as a public website (`backend\run.py --hosted`), where every visitor gets a private, temporary sandbox with simulated sensors and simulated actions. It deploys to Render's free plan from `render.yaml` and `Dockerfile`. Real boards and real PC control only work in the local app. See [docs/hosting.md](docs/hosting.md).
+- **Online version:** the app can also run as a public website (`backend\run.py --hosted`), where every visitor gets a private, temporary sandbox. A board plugged into the visitor's computer is read by the browser (Chrome or Edge, Web Serial API) and relayed to the server; visitors without a board can switch on Demo Mode. Keyboard/mouse actions are always simulated online, so real PC control only works in the local app. It deploys to Render's free plan from `render.yaml` and `Dockerfile`. See [docs/hosting.md](docs/hosting.md).
 
 | Document | Contents |
 |---|---|
 | [docs/setup-windows.md](docs/setup-windows.md) | Install, run, development mode, tests |
-| [docs/hosting.md](docs/hosting.md) | Online demo: sandboxes, limits, deploying to Render, running it locally |
+| [docs/hosting.md](docs/hosting.md) | Online version: sandboxes, boards relayed by the browser, limits, deploying to Render, running it locally |
 | [docs/architecture.md](docs/architecture.md) | Components, threads, Demo Mode isolation, security |
 | [docs/hardware.md](docs/hardware.md) | Firmware facts, using boards, hardware checklist |
 | [docs/control-safety.md](docs/control-safety.md) | Arming, gate, allowlist, Emergency Stop, auto-disarm |

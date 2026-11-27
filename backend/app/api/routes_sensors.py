@@ -34,7 +34,7 @@ def check_online_sensor_limit(c: Container, request: Request) -> None:
         return
     limit = c.config.hosted_limits.max_sensors
     if active_sensors(c) >= limit:
-        raise conflict("sensor_limit_online", f"The online demo runs at most {limit} simulated sensors at a time. Disconnect one first.")
+        raise conflict("sensor_limit_online", f"The online version runs at most {limit} sensors at a time. Disconnect one first.")
     registry = getattr(request.app.state, "sandboxes", None)
     if registry is not None:
         registry.check_sensor_capacity()
@@ -53,14 +53,16 @@ def known_sensors(c: Container) -> list[dict]:
         return [{"sensor_id": r.sensor_id, "hand": r.hand, "last_port": r.last_port, "baud": r.baud} for r in rows]
 
 
-@router.post("", response_model=SensorOut, status_code=201, summary="Connect a sensor", description="Opens the COM port (or a simulated source in Demo Mode) and starts streaming. One owner per port.")
+@router.post("", response_model=SensorOut, status_code=201, summary="Connect a sensor", description="Opens the COM port (or a simulated source in Demo Mode) and starts streaming. With browser=true, the sensor streams what the browser relays over /ws/serial/{sensor_id}. One owner per port.")
 def connect(body: ConnectRequest, c: Container, request: Request) -> dict:
-    if c.config.hosted and body.demo_rate_hz > c.config.hosted_limits.max_demo_rate_hz:
+    if c.config.hosted and not (body.simulated or body.browser):
+        raise AppError("not_available_online", "The online server cannot open COM ports. Connect your board through this browser on Sensor Connections.", 403)
+    if c.config.hosted and body.simulated and body.demo_rate_hz > c.config.hosted_limits.max_demo_rate_hz:
         raise AppError("rate_limit_online", f"The online demo simulates at most {c.config.hosted_limits.max_demo_rate_hz:g} Hz", 422)
     check_online_sensor_limit(c, request)
     baud = body.baud or c.settings.current.acquisition.default_baud
     demo_options = {"rate_hz": body.demo_rate_hz, "auto": body.demo_auto} if body.simulated else None
-    session = c.sensors.connect(body.port, baud, body.sensor_id, body.hand, simulated=body.simulated, demo_options=demo_options)
+    session = c.sensors.connect(body.port, baud, body.sensor_id, body.hand, simulated=body.simulated, demo_options=demo_options, browser=body.browser)
     remember_sensor(c, session.sensor_id, session.hand, session.port, session.baud, session.workspace)
     if c.settings.current.selected_sensor_id is None:
         c.settings.update({"selected_sensor_id": session.sensor_id})

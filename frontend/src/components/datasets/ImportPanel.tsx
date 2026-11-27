@@ -10,12 +10,14 @@ import { LabelSelect, SimpleSelect } from '@/components/common/Pickers'
 import { ToneBadge } from '@/components/common/StatusBadge'
 import { useAction, useAsync } from '@/hooks/useAsync'
 import { useWorkspaceIsDemo } from '@/hooks/useAppState'
+import { useHosted } from '@/hooks/useSessionInfo'
 import { api } from '@/services/api'
 import { bytes } from '@/lib/format'
 import type { Label, Session } from '@/types/api'
 
 export function ImportPanel({ labels, sessions, onChanged }: { labels: Label[]; sessions: Session[]; onChanged: () => void }) {
   const isDemo = useWorkspaceIsDemo()
+  const { hosted } = useHosted()
   const known = useAsync(() => api.imports.known(), [isDemo])
   const [keys, setKeys] = useState<string[]>([])
   const [sessionMode, setSessionMode] = useState<'batch' | 'per_file' | 'none'>('batch')
@@ -28,6 +30,9 @@ export function ImportPanel({ labels, sessions, onChanged }: { labels: Label[]; 
   const fileInput = useRef<HTMLInputElement>(null)
   const { run, pending } = useAction()
 
+  if (hosted) {
+    return <Notice tone="info" title="Imports are not available online">The online version does not accept files. Record trials with your board instead, or run Gesture-to-PC on your own PC to import CSV files.</Notice>
+  }
   if (isDemo) {
     return <Notice tone="info" title="Imports are disabled in Demo Mode">Importing brings real recordings into the real library. Turn Demo Mode off in Settings to import.</Notice>
   }

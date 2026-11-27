@@ -24,6 +24,8 @@ export function ArmDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
   const active = profiles.find((p) => p.profile_id === settings?.active_profile_id)
   const enabled = active?.mappings.filter((m) => m.enabled) ?? []
   const simulated = control?.simulated_actions ?? false
+  // Only the online server simulates actions outside Demo Mode.
+  const online = simulated && control?.workspace === 'real'
 
   const arm = async () => {
     if (!clientId) {
@@ -34,7 +36,7 @@ export function ArmDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
     setBusy(true)
     try {
       await api.control.arm(clientId)
-      toast.warning(simulated ? 'PC control armed — actions are simulated (Demo Mode)' : 'PC control ARMED — real keyboard and mouse input enabled')
+      toast.warning(simulated ? `PC control armed — actions are simulated (${online ? 'online' : 'Demo Mode'})` : 'PC control ARMED — real keyboard and mouse input enabled')
       onOpenChange(false)
     } catch (err) {
       setReasons(err instanceof ApiError && err.reasons.length ? err.reasons : [errorMessage(err)])
@@ -50,7 +52,9 @@ export function ArmDialog({ open, onOpenChange }: { open: boolean; onOpenChange:
           <DialogTitle className="flex items-center gap-2"><ShieldAlert className="size-5 text-destructive" /> Arm PC control?</DialogTitle>
           <DialogDescription>
             {simulated
-              ? 'Demo Mode: recognised gestures are logged as simulated actions. Nothing is sent to Windows.'
+              ? online
+                ? 'Online: recognised gestures are logged as simulated actions. A website cannot press keys or move the mouse on your PC.'
+                : 'Demo Mode: recognised gestures are logged as simulated actions. Nothing is sent to Windows.'
               : 'Recognised gestures will press keys, click and scroll in whichever window has focus. Keep this tab open: it sends the heartbeat that keeps control armed.'}
           </DialogDescription>
         </DialogHeader>

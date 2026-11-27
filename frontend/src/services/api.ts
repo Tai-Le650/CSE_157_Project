@@ -269,7 +269,7 @@ export const api = {
   sensors: {
     list: () => get<SensorState[]>('/api/sensors'),
     known: () => get<{ sensor_id: string; hand: string; last_port: string | null; baud: number }[]>('/api/sensors/known'),
-    connect: (body: { port?: string | null; baud?: number | null; sensor_id: string; hand: string; simulated?: boolean; demo_rate_hz?: number; demo_auto?: boolean }) => post<SensorState>('/api/sensors', body),
+    connect: (body: { port?: string | null; baud?: number | null; sensor_id: string; hand: string; simulated?: boolean; browser?: boolean; demo_rate_hz?: number; demo_auto?: boolean }) => post<SensorState>('/api/sensors', body),
     update: (id: string, body: { sensor_id?: string; hand?: string }) => patch<SensorState>(`/api/sensors/${encodeURIComponent(id)}`, body),
     disconnect: (id: string) => post<SensorState>(`/api/sensors/${encodeURIComponent(id)}/disconnect`),
     reconnect: (id: string) => post<SensorState>(`/api/sensors/${encodeURIComponent(id)}/reconnect`),

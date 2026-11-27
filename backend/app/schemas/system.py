@@ -34,7 +34,7 @@ class SessionOut(BaseModel):
     header: str
     websocket_path: str
     bind_host: str
-    hosted: bool = Field(False, description="True in the public online demo, where every visitor gets a private Demo Mode sandbox")
+    hosted: bool = Field(False, description="True in the public online version, where every visitor gets a private, temporary sandbox")
     limits: HostedLimitsOut | None = Field(None, description="Online-demo limits; null when running locally")
 
 

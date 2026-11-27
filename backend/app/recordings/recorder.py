@@ -358,7 +358,7 @@ class RecorderService:
             "validation_state": report["state"],
             "validation": report,
             "provenance": {
-                "origin": "demo_simulator" if (session and session.simulated) else "live_serial",
+                "origin": "demo_simulator" if (session and session.simulated) else "browser_serial" if (session and session.browser) else "live_serial",
                 "simulated": bool(session and session.simulated),
                 "port": session.port if session else None,
                 "baud": session.baud if session else None,

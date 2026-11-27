@@ -141,7 +141,7 @@ class SandboxRegistry:
         try:
             attach_services(container)
             container.settings.update({
-                "demo_mode": True,
+                "demo_mode": False,
                 "inference": {"hop_s": limits.min_hop_s, "threshold": limits.default_threshold, "smoothing_k": limits.default_smoothing_k, "debounce_n": limits.default_debounce_n},
             })
         except BaseException:
@@ -197,14 +197,14 @@ class SandboxRegistry:
                 sensors.disconnect(sensor_id)
             except Exception:
                 logger.exception("Could not pause sensor %s in sandbox %s", sensor_id, sandbox.sandbox_id)
-        sandbox.container.activity.info("sensor", "Simulated sensors were paused because no tab was open; reconnect them on Sensor Connections")
+        sandbox.container.activity.info("sensor", "Sensors were paused because no tab was open; reconnect them on Sensor Connections")
 
     def check_sensor_capacity(self) -> None:
         streaming = sum(active_sensors(s.container) for s in self.sandboxes())
         if streaming >= self.limits.max_streaming_sensors:
             raise conflict(
                 "server_busy_sensors",
-                f"The free demo server is already running {streaming} simulated sensor(s) for other visitors, which is its limit. Try again in a few minutes.",
+                f"The free online server is already streaming {streaming} sensor(s) for other visitors, which is its limit. Try again in a few minutes.",
                 {"max_streaming_sensors": self.limits.max_streaming_sensors},
             )
 

@@ -11,11 +11,11 @@ if str(BACKEND_DIR) not in sys.path:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Gesture-to-PC backend (binds to 127.0.0.1; --hosted serves the public online demo instead)")
+    parser = argparse.ArgumentParser(description="Gesture-to-PC backend (binds to 127.0.0.1; --hosted serves the public online version instead)")
     parser.add_argument("--port", type=int, default=None, help="Default 8000; with --hosted the default is $PORT, else 10000")
     parser.add_argument("--open", action="store_true", help="Open the app in the default browser")
     parser.add_argument("--no-frontend", action="store_true", help="Serve the API only (use the Vite dev server on :5173)")
-    parser.add_argument("--hosted", action="store_true", help="Public online demo: a private Demo Mode sandbox per visitor, no real sensors and no PC control")
+    parser.add_argument("--hosted", action="store_true", help="Public online version: a private sandbox per visitor, boards relayed by the visitor's browser or simulated, and no PC control")
     args = parser.parse_args(argv)
 
     import uvicorn

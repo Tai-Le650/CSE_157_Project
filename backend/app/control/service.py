@@ -43,6 +43,7 @@ class ControlService:
         workspace_provider: Callable[[], str],
         backend_factory: Callable[[], Any],
         enable_global_hotkey: bool = True,
+        always_simulated: bool = False,
     ):
         self.hub = hub
         self.activity = activity
@@ -50,6 +51,8 @@ class ControlService:
         self.workspace_provider = workspace_provider
         self.backend_factory = backend_factory
         self.enable_global_hotkey = enable_global_hotkey
+        # The online server cannot press keys on a visitor's PC, so its actions are simulated in both workspaces.
+        self.always_simulated = always_simulated
         self.lock = threading.RLock()
         self.wakeup = threading.Condition(self.lock)
         self.armed = False
@@ -104,7 +107,7 @@ class ControlService:
             "armed": self.armed,
             "armed_at": self.armed_at,
             "workspace": self.workspace_provider(),
-            "simulated_actions": self.workspace_provider() == "demo",
+            "simulated_actions": self._simulates(self.workspace_provider()),
             "estop_latched": self.estop_latched,
             "estop_reason": self.estop_reason,
             "estop_at": self.estop_at,
@@ -135,7 +138,7 @@ class ControlService:
             reasons.extend(self.prerequisites())
         except Exception as exc:
             reasons.append(f"Prerequisite check failed: {exc}")
-        if not reasons and self.workspace_provider() != "demo":
+        if not reasons and not self._simulates(self.workspace_provider()):
             try:
                 # Build the OS backend now so the first gesture is not delayed by importing PyAutoGUI.
                 self._backend(self.workspace_provider())
@@ -152,7 +155,12 @@ class ControlService:
             self.pending.clear()
             self.last_executed_at = time.monotonic()
         self._register_hotkey()
-        mode = "SIMULATED (Demo Mode)" if self.armed_workspace == "demo" else "REAL keyboard/mouse"
+        if self.armed_workspace == "demo":
+            mode = "SIMULATED (Demo Mode)"
+        elif self.always_simulated:
+            mode = "SIMULATED (online: a website cannot press keys on your PC)"
+        else:
+            mode = "REAL keyboard/mouse"
         self.activity.warning("control", f"PC control ARMED — {mode}", session=control_session_id)
         self.publish()
         return self.state()
@@ -320,8 +328,11 @@ class ControlService:
             workspace_matches=request.workspace == self.workspace_provider() == self.armed_workspace,
         )
 
+    def _simulates(self, workspace: str) -> bool:
+        return self.always_simulated or workspace == "demo"
+
     def _backend(self, workspace: str) -> Any:
-        if workspace == "demo":
+        if self._simulates(workspace):
             return self._sim_backend
         if self._real_backend is None:
             self._real_backend = self.backend_factory()

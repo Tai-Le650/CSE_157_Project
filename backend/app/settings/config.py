@@ -122,12 +122,18 @@ class AppConfig:
         return self.bind_host or HOSTED_BIND_HOST
 
 
+def refuse_com_port(port: str, baud: int) -> Any:
+    # Visitors' boards reach the online server through their browser, never through the server's own ports.
+    raise PermissionError(f"{port}: COM ports are not available on the online server")
+
+
 def hosted_config(paths: AppPaths, port: int | None = None, serve_frontend: bool = True, **overrides: Any) -> AppConfig:
     sandbox_dir = os.environ.get(ENV_PREFIX + "SANDBOX_DIR", "").strip()
     options: dict[str, Any] = dict(
         paths=paths,
         port=hosted_port(port),
         allowed_hosts=["*"],
+        serial_opener=refuse_com_port,
         enable_os_control=False,
         enable_global_hotkey=False,
         serve_frontend=serve_frontend,

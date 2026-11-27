@@ -63,7 +63,7 @@ export function DashboardPage() {
           <div className="grid grid-cols-2 gap-3">
             <Stat label="Recording" value={recorder?.state.active ? <span className="text-destructive">{recorder.state.phase}</span> : 'Idle'} hint={recorder?.state.active ? `${recorder.state.label_id ?? ''} ${recorder.state.trial}/${recorder.state.trials || '∞'}` : `${recorder?.staging.length ?? 0} staged`} />
             <Stat label="Recognition" value={recognition?.running ? <span className="text-primary">Running</span> : 'Stopped'} hint={recognition?.model?.name ?? 'No model running'} />
-            <Stat label="PC control" value={control?.armed ? <span className="text-destructive">Armed</span> : control?.estop_latched ? <span className="text-destructive">E-stop</span> : 'Disarmed'} hint={control?.pc_control_enabled ? (control.simulated_actions ? 'Actions simulated (Demo)' : 'Allowed in Settings') : 'Disabled in Settings'} />
+            <Stat label="PC control" value={control?.armed ? <span className="text-destructive">Armed</span> : control?.estop_latched ? <span className="text-destructive">E-stop</span> : 'Disarmed'} hint={control?.pc_control_enabled ? (control.simulated_actions ? `Actions simulated (${control.workspace === 'demo' ? 'Demo' : 'online'})` : 'Allowed in Settings') : 'Disabled in Settings'} />
             <Stat label="Training" value={status?.training_active ? 'Running' : 'Idle'} hint={`${status?.clients ?? 0} browser tab(s) connected`} />
           </div>
           {status && (status.ui_frames_dropped > 0 || status.ui_samples_dropped > 0) ? (

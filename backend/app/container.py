@@ -50,6 +50,7 @@ class AppContainer:
             self.workspace,
             backend_factory=self._make_os_backend,
             enable_global_hotkey=config.enable_global_hotkey,
+            always_simulated=config.hosted,
         )
         self.control.sensor_health = self._sensor_healthy
         self.hub.close_listeners.append(self.control.on_client_closed)

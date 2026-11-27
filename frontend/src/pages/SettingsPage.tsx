@@ -55,7 +55,7 @@ export function SettingsPage() {
   const soundAvailable = capabilities.data?.sound_activation?.available ?? false
   const aboutItems: [ReactNode, ReactNode][] = [
     ['Application', `${status?.app ?? 'Gesture-to-PC'} ${status?.version ?? ''}`],
-    ['Backend address', hosted ? 'Online demo server (your sandbox is private and temporary)' : '127.0.0.1 only (not reachable from other computers)'],
+    ['Backend address', hosted ? 'Online server (your sandbox is private and temporary)' : '127.0.0.1 only (not reachable from other computers)'],
     ['Selected model', settings.selected_model_id ?? '—'],
     ['Selected sensor', settings.selected_sensor_id ?? '—'],
   ]
@@ -63,7 +63,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" description={hosted ? 'Saved in your temporary demo sandbox. Settings that the hardware or firmware decide (such as the IMU sample rate) are measured, not configurable here.' : 'Persisted in data/app.db. Settings that the hardware or firmware decide (such as the IMU sample rate) are measured, not configurable here.'} />
+      <PageHeader title="Settings" description={hosted ? 'Saved in your temporary sandbox. Settings that the hardware or firmware decide (such as the IMU sample rate) are measured, not configurable here.' : 'Persisted in data/app.db. Settings that the hardware or firmware decide (such as the IMU sample rate) are measured, not configurable here.'} />
       <div className="grid gap-5 xl:grid-cols-2">
         <Section title="Appearance">
           <RadioGroup value={settings.theme} onValueChange={(v) => { setLocalTheme(v as AppSettings['theme']); void run('theme', () => api.settings.patch({ theme: v })) }} className="flex gap-6">
@@ -74,17 +74,14 @@ export function SettingsPage() {
         </Section>
 
         <Section title="Mode">
-          {hosted ? (
-            <p className="text-sm"><b>Demo Mode</b> is always on in the online demo: sensors are simulated and every keyboard/mouse action is simulated. Real boards and real PC control need Gesture-to-PC running on your own PC.</p>
-          ) : (
-            <div className="space-y-3">
-              <label className="flex items-center justify-between gap-3 text-sm">
-                <span><b>Demo Mode</b> — simulated sensors only; every OS action is simulated; data and models are kept in a separate demo workspace</span>
-                <Switch checked={settings.demo_mode} onCheckedChange={(v) => setDemoConfirm(v)} />
-              </label>
-              <p className="text-xs text-muted-foreground">Switching disconnects all sensors, stops recognition and disarms PC control. It is refused while recording or training.</p>
-            </div>
-          )}
+          <div className="space-y-3">
+            <label className="flex items-center justify-between gap-3 text-sm">
+              <span><b>Demo Mode</b> — simulated sensors only; every OS action is simulated; data and models are kept in a separate demo workspace</span>
+              <Switch checked={settings.demo_mode} onCheckedChange={(v) => setDemoConfirm(v)} />
+            </label>
+            <p className="text-xs text-muted-foreground">Switching disconnects all sensors, stops recognition and disarms PC control. It is refused while recording or training.</p>
+            {hosted ? <p className="text-xs text-muted-foreground">Online, Demo Mode is for trying the app without a board. With it off, your board connects through this browser; keyboard/mouse actions are always simulated online.</p> : null}
+          </div>
         </Section>
 
         <Section title="Acquisition" actions={<Button size="sm" variant="outline" onClick={() => save('acquisition', 'Acquisition')}>Save</Button>}>
@@ -170,7 +167,7 @@ export function SettingsPage() {
         open={demoConfirm !== null}
         onOpenChange={(open) => !open && setDemoConfirm(null)}
         title={demoConfirm ? 'Turn Demo Mode on?' : 'Turn Demo Mode off?'}
-        description={demoConfirm ? 'All sensors disconnect and PC control is disarmed. Only simulated sensors can connect; all actions are simulated; demo data is stored separately.' : 'All simulated sensors disconnect. Real COM ports and real PC control become available again.'}
+        description={demoConfirm ? 'All sensors disconnect and PC control is disarmed. Only simulated sensors can connect; all actions are simulated; demo data is stored separately.' : hosted ? 'All simulated sensors disconnect. You can then connect your board through this browser on Sensor Connections.' : 'All simulated sensors disconnect. Real COM ports and real PC control become available again.'}
         confirmLabel={demoConfirm ? 'Enable Demo Mode' : 'Disable Demo Mode'}
         onConfirm={() => demoConfirm !== null && run('demo', () => api.settings.setDemoMode(demoConfirm), demoConfirm ? 'Demo Mode on' : 'Demo Mode off')}
       />

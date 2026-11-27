@@ -57,6 +57,18 @@ def test_websocket_requires_token_and_allowed_origin(api):
     assert bad_origin.value.code == 1008
 
 
+def test_serial_relay_requires_token_and_allowed_origin(api):
+    for url, origin, reason in (
+        ("ws://127.0.0.1:8000/ws/serial/S1", ORIGIN, "invalid_session_token"),
+        (f"ws://127.0.0.1:8000/ws/serial/S1?token={api.token}", "http://evil.example", "origin_rejected"),
+        (f"ws://127.0.0.1:8000/ws/serial/S1?token={api.token}", ORIGIN, "not_found"),
+    ):
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with api.client.websocket_connect(url, headers={"origin": origin}) as ws:
+                ws.receive_bytes()
+        assert (closed.value.code, closed.value.reason) == (1008, reason)
+
+
 def test_websocket_hello_contains_snapshot(api):
     with api.ws() as ws:
         hello = ws.receive_json()

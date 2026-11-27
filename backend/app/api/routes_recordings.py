@@ -24,6 +24,7 @@ from ..schemas.recordings import (
 )
 from .deps import Container
 from .errors import AppError
+from .routes_settings import refuse_online
 
 recordings = APIRouter(prefix="/api/recordings", tags=["recordings"])
 recorder = APIRouter(prefix="/api/recorder", tags=["recorder"])
@@ -187,13 +188,16 @@ def delete_derivative(derivative_id: str, c: Container) -> dict:
     return c.library.delete_derivative(derivative_id)
 
 
-@imports.get("/known", summary="Reference recordings that can be imported explicitly")
+@imports.get("/known", summary="Reference recordings that can be imported explicitly", description="Always empty online, where imports are not available.")
 def known(c: Container) -> list[dict]:
+    if c.config.hosted:
+        return []
     return c.importer.known_sources()
 
 
 @imports.post("/known", summary="Import selected reference recordings (copied with SHA-256 provenance)")
 def import_known(body: KnownImportRequest, c: Container) -> dict:
+    refuse_online(c, "Importing recordings")
     return c.importer.import_known(body.keys, body.session_mode, body.session_name)
 
 
@@ -207,12 +211,14 @@ async def upload(
     session_id: str | None = Form(None),
     notes: str = Form(""),
 ) -> dict:
+    refuse_online(c, "Importing recordings")
     data = await file.read()
     return c.importer.import_upload(file.filename or "upload.csv", data, kind, label_id or None, time_unit or None, session_id or None, notes)
 
 
 @imports.post("/legacy/rescan", summary="Register legacy CLI trials found directly under data/*.csv (in place)")
 def rescan(c: Container) -> dict:
+    refuse_online(c, "Importing recordings")
     return c.importer.rescan_legacy()
 
 

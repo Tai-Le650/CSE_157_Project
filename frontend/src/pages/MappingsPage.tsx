@@ -71,7 +71,7 @@ function MappingRow({ profile, label, allowlist, onChanged }: { profile: Mapping
         <div className="flex justify-end gap-1">
           <Button size="xs" variant="outline" onClick={() => run('sim', () => api.mappings.simulate({ action }), (r) => `${r.description} — simulation only, nothing was sent`)}><FlaskConical /> Test</Button>
           {control?.armed ? (
-            <Button size="xs" variant="outline" disabled={countdown !== null || pending === 'send'} onClick={sendForReal} title={control.simulated_actions ? 'Sends to the simulated executor (Demo Mode)' : 'Presses the keys for real in the focused window, through the same safety gate as a gesture'}>
+            <Button size="xs" variant="outline" disabled={countdown !== null || pending === 'send'} onClick={sendForReal} title={control.simulated_actions ? `Sends to the simulated executor (${control.workspace === 'demo' ? 'Demo Mode' : 'online'})` : 'Presses the keys for real in the focused window, through the same safety gate as a gesture'}>
               <Send /> {countdown !== null ? `Sending in ${countdown}…` : `Send for real (${SEND_DELAY_S} s)`}
             </Button>
           ) : null}
@@ -213,7 +213,7 @@ export function MappingsPage() {
               <KeyValue columns={1} items={[
                 ['Allowed in Settings', control?.pc_control_enabled ? 'yes' : <Link className="text-primary hover:underline" to="/settings">no — enable in Settings</Link>],
                 ['State', control?.estop_latched ? <span className="text-destructive">E-stop latched</span> : control?.armed ? <span className="font-semibold text-destructive">ARMED</span> : 'disarmed'],
-                ['Actions', control?.simulated_actions ? 'simulated (Demo Mode)' : 'real keyboard/mouse'],
+                ['Actions', control?.simulated_actions ? `simulated (${control.workspace === 'demo' ? 'Demo Mode' : 'online'})` : 'real keyboard/mouse'],
                 ['Global E-stop hotkey', `${control?.global_hotkey.spec} (${control?.global_hotkey.status})`],
                 ['Last disarm', control?.last_disarm_reason ?? '—'],
                 ['This tab session', clientId ?? 'not connected'],

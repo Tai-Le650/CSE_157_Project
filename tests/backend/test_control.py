@@ -51,10 +51,10 @@ class FakeSettings:
         self.current = AppSettings.model_validate(base)
 
 
-def make_service(workspace="real", enabled=True, cooldown=0.5, heartbeat=3.0, factory=None):
+def make_service(workspace="real", enabled=True, cooldown=0.5, heartbeat=3.0, factory=None, always_simulated=False):
     hub = FakeHub()
     backend = RecordingFakeBackend()
-    svc = ControlService(hub, FakeActivity(), FakeSettings(enabled, cooldown, heartbeat), lambda: workspace, backend_factory=factory or (lambda: backend), enable_global_hotkey=False)
+    svc = ControlService(hub, FakeActivity(), FakeSettings(enabled, cooldown, heartbeat), lambda: workspace, backend_factory=factory or (lambda: backend), enable_global_hotkey=False, always_simulated=always_simulated)
     svc.start()
     return svc, hub, backend
 
@@ -194,6 +194,20 @@ def test_demo_mode_never_builds_real_backend():
     svc, _hub, _backend = make_service(workspace="demo", factory=forbidden)
     svc.arm("tab1", True)
     svc.submit("swipe_left", {"type": "hotkey", "modifiers": ["ctrl"], "key": "tab"}, "x1")
+    wait_for(lambda: svc.counters["simulated"] == 1)
+    assert svc.counters["executed"] == 0
+    assert svc.history[-1]["outcome"] == "simulated"
+    svc.stop()
+
+
+def test_online_control_simulates_actions_with_a_real_board():
+    def forbidden():
+        raise AssertionError("the online server must never build a real OS backend")
+
+    svc, _hub, _backend = make_service(workspace="real", factory=forbidden, always_simulated=True)
+    assert svc.state()["simulated_actions"] is True
+    svc.arm("tab1", True)
+    svc.submit("swipe_left", {"type": "key", "key": "left"}, "o1")
     wait_for(lambda: svc.counters["simulated"] == 1)
     assert svc.counters["executed"] == 0
     assert svc.history[-1]["outcome"] == "simulated"

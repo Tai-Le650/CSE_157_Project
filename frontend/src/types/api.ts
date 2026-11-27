@@ -69,6 +69,7 @@ export interface SensorState {
   hand: Hand
   workspace: Workspace
   simulated: boolean
+  browser?: boolean
   status: SensorStatus
   error: SensorError | null
   reconnecting?: boolean

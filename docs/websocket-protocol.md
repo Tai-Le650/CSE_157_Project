@@ -85,6 +85,24 @@ Each client has two queues:
 
 Dropping only affects that tab's display. Recording, inference and the other tabs still get every sample. If the backend cannot hand samples to the WebSocket layer at all (more than 4 000 pending per sensor), the excess is counted as `ui_samples_dropped`.
 
+## Serial relay
+
+A board plugged into the browser's computer reaches the server through a second socket per board: `/ws/serial/<sensor id>?token=<session token>`. The online version uses it because its server cannot open COM ports (see [hosting.md](hosting.md)). The local app accepts it too, with the same token and origin checks as `/ws`, but its frontend reads COM ports directly instead.
+
+1. `POST /api/sensors` with `"browser": true` creates the sensor. Its port is `browser://<sensor id>`, and it waits for data.
+2. The page reads the board with the Web Serial API and sends every chunk it reads, unchanged, as a **binary** frame. The server ignores text frames and never sends messages on this socket.
+3. The bytes go through the same parser, timestamp checks and clock alignment as a COM port. Receive times are taken when the server reads the bytes, so they include the network delay; recordings and recognition use the device timestamps, as for a local board.
+
+| Close code | Reason | Why |
+|---|---|---|
+| 1008 | `origin_rejected`, `invalid_session_token` | As for `/ws` |
+| 1008 | `not_found`, `not_a_browser_sensor`, `sensor_not_connected` | No such sensor, it is not relayed by a browser, or it is disconnected (reconnect it with `POST /api/sensors/{id}/reconnect` first) |
+| 1008 | `frame_too_large` | A frame over 16 KiB |
+| 1008 | `too_much_data` | More than about 20 000 bytes/s, with bursts up to 40 000 bytes allowed; the firmware sends about 5 000 bytes/s |
+| 1000 | `sensor_disconnected` | The sensor was disconnected or removed, or a newer relay for the same sensor (another tab, or a reload) took over |
+
+When the relay socket closes for any reason, the sensor becomes *disconnected* with error code `browser_disconnected`. The server does not retry, because only the browser can reopen the port. Reconnecting means asking the browser for the board again, calling `POST /api/sensors/{id}/reconnect`, and opening a new relay socket.
+
 ## Frontend client
 
 `frontend/src/services/ws.ts`:
@@ -92,3 +110,5 @@ Dropping only affects that tab's display. Recording, inference and the other tab
 - Reconnects with exponential backoff (800 ms, then up to 10 s) and re-subscribes to every topic in use.
 - Reference-counts subscriptions: the first listener for a topic sends `subscribe`, and the last one to leave sends `unsubscribe`.
 - `useLiveSamples` first loads up to 60 s of history from `GET /api/sensors/{id}/buffer?fmt=json`, then applies live batches that arrived in the meantime, skipping samples it already holds.
+
+`frontend/src/services/webSerial.ts` runs the serial relay: it opens the board chosen in the browser's port chooser, relays each chunk it reads, and closes the port when the relay socket closes or the board is unplugged.

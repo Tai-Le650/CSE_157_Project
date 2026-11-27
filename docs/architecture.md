@@ -74,7 +74,7 @@ Demo Mode is a separate workspace, not just a flag on the UI:
 - File paths from the browser are never accepted. Imports use known-source keys or uploads.
 - See [control-safety.md](control-safety.md) for how keyboard and mouse actions are gated.
 
-## Online demo (hosted mode)
+## Online version (hosted mode)
 
 `backend\run.py --hosted` builds a different app (`backend/app/hosting/`) for the public website. Nothing above changes for the local app.
 
@@ -85,8 +85,10 @@ Demo Mode is a separate workspace, not just a flag on the UI:
 | Listening address | `127.0.0.1` | `0.0.0.0` on `$PORT` (default 10000), behind Render's proxy |
 | Origin check | Fixed allowlist plus `TrustedHostMiddleware` | Same-origin: the `Origin` must match the request `Host` |
 | Session token | One per launch, required on state-changing requests | One per sandbox, required on every request that reads or changes sandbox data (GET included) |
-| Demo Mode | Optional | Forced on; turning it off, changing the data folder and trusting legacy models return 403 |
-| OS control and global hotkey | Enabled when armed in real mode | Disabled in the config, and PyAutoGUI is not installed in the image |
+| Demo Mode | Optional | Optional; each sandbox starts in real mode |
+| Real sensors | COM ports opened by the backend | Boards read by the visitor's browser (Web Serial) and relayed over `/ws/serial/<sensor id>` into a `BrowserSerial`, which feeds the same `StreamReader`; the server opens no COM port |
+| Refused with 403 | Nothing | Connecting a COM port, imports, changing the data folder, trusting legacy models |
+| OS control and global hotkey | Enabled when armed in real mode | Disabled in the config, PyAutoGUI is not installed in the image, and the control service simulates every action in both modes |
 
 A reaper task runs every 30 s:
 
@@ -96,8 +98,8 @@ A reaper task runs every 30 s:
 The other limits:
 
 - Training is limited to one job across all sandboxes.
-- Streaming simulated sensors are limited across all sandboxes.
-- Forest size, folds, recognition hop, sensor count per sandbox and simulated rate are capped.
+- Streaming sensors, real or simulated, are limited across all sandboxes.
+- Forest size, folds, recognition hop, sensor count per sandbox, simulated rate and the relay's frame size and byte rate are capped.
 - New sandboxes start with recognition settings sized for the server.
 
 [hosting.md](hosting.md) lists the limits, the measurements behind them and how to deploy.

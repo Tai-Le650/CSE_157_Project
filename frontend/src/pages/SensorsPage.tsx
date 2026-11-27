@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Cable, Plug, PlugZap, RefreshCw, Shuffle, Trash2, Unplug } from 'lucide-react'
+import { Cable, Plug, PlugZap, RefreshCw, Shuffle, Trash2, Unplug, Usb } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -14,6 +14,7 @@ import { useAppState, useWorkspaceIsDemo } from '@/hooks/useAppState'
 import { useHosted } from '@/hooks/useSessionInfo'
 import { useTopicState } from '@/hooks/useTopic'
 import { api } from '@/services/api'
+import { closePort, openBoard, startLink, stopLink, webSerialSupported } from '@/services/webSerial'
 import { count, dateTime, hz, ms, num, seconds } from '@/lib/format'
 import type { Hand, SensorState, SyncState } from '@/types/api'
 
@@ -94,6 +95,62 @@ function ConnectRealCard() {
   )
 }
 
+// Opens the board in this browser, registers (or reconnects) its sensor, then relays the board to the server.
+async function relayFromBrowser(baud: number, register: () => Promise<SensorState>): Promise<SensorState> {
+  const port = await openBoard(baud)
+  let sensor: SensorState | null = null
+  try {
+    sensor = await register()
+    await startLink(sensor.sensor_id, port)
+    return sensor
+  } catch (error) {
+    if (sensor) await api.sensors.disconnect(sensor.sensor_id).catch(() => undefined)
+    await closePort(port)
+    throw error
+  }
+}
+
+function ConnectBrowserCard() {
+  const { settings, sensors } = useAppState()
+  const [editedBaud, setBaud] = useState<number | null>(null)
+  const baud = editedBaud ?? settings?.acquisition.default_baud ?? 115200
+  const [sensorId, setSensorId] = useState('S1')
+  const [hand, setHand] = useState<Hand>('right')
+  const { run, pending } = useAction()
+  const supported = webSerialSupported()
+
+  useEffect(() => {
+    const used = new Set(sensors.map((s) => s.sensor_id))
+    if (used.has(sensorId)) {
+      for (let i = 1; i < 10; i++) if (!used.has(`S${i}`)) return setSensorId(`S${i}`)
+    }
+  }, [sensors])
+
+  return (
+    <Section title="Connect a board through this browser" description="Chrome or Edge reads the board over USB and relays it to the online server">
+      <div className="space-y-4">
+        {supported ? null : <Notice tone="warning" title="This browser cannot read USB boards">Open this page in Chrome or Edge on a computer, or turn on Demo Mode in Settings to try simulated sensors.</Notice>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Sensor ID" hint="Unique; letters, digits, - or _.">
+            <Input value={sensorId} onChange={(e) => setSensorId(e.target.value.trim())} maxLength={32} />
+          </Field>
+          <Field label="Worn on">
+            <SimpleSelect value={hand} onChange={setHand} options={HANDS} />
+          </Field>
+          <Field label="Baud rate" hint="Must match Serial.begin() in the firmware (115200 in the included sketches).">
+            <NumberInput value={baud} onChange={setBaud} min={300} max={4000000} step={1} />
+          </Field>
+        </div>
+        <Button disabled={!supported || !sensorId || pending === 'connect'} onClick={() => run('connect', () => relayFromBrowser(baud, () => api.sensors.connect({ sensor_id: sensorId, hand, baud, browser: true })), `Connected ${sensorId}`)}>
+          <Usb /> Choose board and connect
+        </Button>
+        <Notice tone="info" title="Close other programs first">Arduino Serial Monitor/Plotter and the CLI tools (check_stream.py, collect.py, control.py) cannot use the board's port while this tab relays it, and vice versa.</Notice>
+        <Notice tone="info" title="Keyboard and mouse actions are simulated online">A website cannot press keys or move the mouse on your computer. Live data, recording, training and recognition use your real board; for real PC control, run Gesture-to-PC on your own PC.</Notice>
+      </div>
+    </Section>
+  )
+}
+
 function ConnectDemoCard() {
   const { sensors } = useAppState()
   const { hosted, limits } = useHosted()
@@ -141,16 +198,31 @@ function SensorCard({ sensor }: { sensor: SensorState }) {
   const counters = sensor.counters
   const arrivalGap = sensor.rates.max_arrival_gap_ms ?? null
   const usbDrop = sensor.error?.code === 'device_disconnected'
+  // The browser owns a relayed board's port: disconnecting releases it, reconnecting asks for the board again.
+  const disconnect = async () => {
+    const result = await api.sensors.disconnect(sensor.sensor_id)
+    await stopLink(sensor.sensor_id)
+    return result
+  }
+  const reconnect = async () => {
+    if (!sensor.browser) return api.sensors.reconnect(sensor.sensor_id)
+    await stopLink(sensor.sensor_id)
+    return relayFromBrowser(sensor.baud, () => api.sensors.reconnect(sensor.sensor_id))
+  }
+  const remove = async () => {
+    await api.sensors.remove(sensor.sensor_id)
+    await stopLink(sensor.sensor_id)
+  }
   return (
     <Section
       title={<span className="flex flex-wrap items-center gap-2">{sensor.sensor_id} {sensor.simulated ? <DemoBadge /> : null} <SensorStatusBadge status={sensor.status} /></span>}
-      description={`${sensor.port} · ${sensor.baud} baud · connected ${dateTime(sensor.connected_at)}`}
+      description={`${sensor.browser ? 'USB board via this browser' : sensor.port} · ${sensor.baud} baud · connected ${dateTime(sensor.connected_at)}`}
       actions={
         <>
           {active ? (
-            <Button size="sm" variant="outline" disabled={pending === 'disc'} onClick={() => run('disc', () => api.sensors.disconnect(sensor.sensor_id), 'Disconnected')}><Unplug /> Disconnect</Button>
+            <Button size="sm" variant="outline" disabled={pending === 'disc'} onClick={() => run('disc', disconnect, 'Disconnected')}><Unplug /> Disconnect</Button>
           ) : (
-            <Button size="sm" variant="outline" disabled={pending === 'rec'} onClick={() => run('rec', () => api.sensors.reconnect(sensor.sensor_id), 'Reconnecting')}><RefreshCw /> Reconnect</Button>
+            <Button size="sm" variant="outline" disabled={pending === 'rec'} onClick={() => run('rec', reconnect, 'Reconnecting')}><RefreshCw /> Reconnect</Button>
           )}
           <Button size="icon-sm" variant="ghost" aria-label="Remove from list" onClick={() => setConfirmRemove(true)}><Trash2 /></Button>
         </>
@@ -237,7 +309,7 @@ function SensorCard({ sensor }: { sensor: SensorState }) {
           </div>
         ) : null}
       </div>
-      <ConfirmDialog open={confirmRemove} onOpenChange={setConfirmRemove} title={`Remove ${sensor.sensor_id}?`} description="Disconnects the sensor and removes it from the live list. Recordings are not affected." confirmLabel="Remove" onConfirm={() => run('remove', () => api.sensors.remove(sensor.sensor_id), 'Removed')} />
+      <ConfirmDialog open={confirmRemove} onOpenChange={setConfirmRemove} title={`Remove ${sensor.sensor_id}?`} description="Disconnects the sensor and removes it from the live list. Recordings are not affected." confirmLabel="Remove" onConfirm={() => run('remove', remove, 'Removed')} />
     </Section>
   )
 }
@@ -295,11 +367,12 @@ function SyncCard() {
 export function SensorsPage() {
   const { sensors } = useAppState()
   const isDemo = useWorkspaceIsDemo()
+  const { hosted } = useHosted()
   return (
     <>
       <PageHeader title="Sensor Connections" description="Discover COM ports, connect XIAO MG24 Sense boards, and watch each sensor's own buffer, clock, counters and health." />
       <div className="grid gap-5 xl:grid-cols-[minmax(0,26rem)_1fr]">
-        <div className="space-y-5">{isDemo ? <ConnectDemoCard /> : <ConnectRealCard />}</div>
+        <div className="space-y-5">{isDemo ? <ConnectDemoCard /> : hosted ? <ConnectBrowserCard /> : <ConnectRealCard />}</div>
         <div className="space-y-5">
           {sensors.length ? sensors.map((s) => <SensorCard key={s.sensor_id} sensor={s} />) : <Empty title="No sensors yet" description="Connected sensors appear here with live health and counters." />}
           <SyncCard />

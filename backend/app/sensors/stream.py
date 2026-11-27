@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..processing.timestamps import EXCLUDED_FLAGS, Decision, TimestampClassifier
+from .browser_device import BrowserLinkLost
 from .protocol import LineAssembler, parse_line
 
 
@@ -53,7 +54,10 @@ class StreamCounters:
 def describe_serial_error(exc: BaseException, during: str = "open") -> dict:
     text = str(exc)
     lowered = text.lower()
-    if during == "read":
+    if isinstance(exc, BrowserLinkLost):
+        code = "browser_disconnected"
+        hint = "The browser stopped relaying this board's data: the board was unplugged, the tab was closed or reloaded, the connection dropped, or the server fell behind. Plug the board in and click Reconnect."
+    elif during == "read":
         # Once the port is open no other program can take it, so a read failure (on Windows typically
         # "ClearCommError failed ... The device does not recognize the command") means the USB device went away.
         code = "device_disconnected"

@@ -62,12 +62,12 @@ npm run e2e         # builds the frontend, then runs Playwright on Edge
 ```
 
 - `pytest` never runs `src\train.py` and never touches the real `data\` or `models\` folders. Tests marked `reference` read the three `imu_capture\recordings` files and are skipped if they are missing.
-- `npm run e2e` starts its own backends: the local app on port 8765 and the online demo (`--hosted`, bound to 127.0.0.1) on port 8766, with data, models and sandboxes in `%TEMP%\gesture-to-pc-e2e\run-<timestamp>\`. It never touches `data\` or `models\`, and those temp folders can be deleted at any time. `npx playwright test --project=local` or `--project=hosted` runs one of them.
-- The end-to-end tests use Demo Mode only. They never arm real PC control.
+- `npm run e2e` starts its own backends: the local app on port 8765 and the online version (`--hosted`, bound to 127.0.0.1) on port 8766, with data, models and sandboxes in `%TEMP%\gesture-to-pc-e2e\run-<timestamp>\`. It never touches `data\` or `models\`, and those temp folders can be deleted at any time. `npx playwright test --project=local` or `--project=hosted` runs one of them.
+- The end-to-end tests use Demo Mode for everything that streams data (the browser's port chooser cannot be automated). They never arm real PC control.
 
-## Online demo
+## Online version
 
-`backend\run.py --hosted` runs the public, Demo-Mode-only website instead of the local app. [hosting.md](hosting.md) explains how it works, its limits, how to run it locally (with or without Docker), and how to deploy it to Render.
+`backend\run.py --hosted` runs the public website instead of the local app: visitors relay a real board through their browser or use Demo Mode, and every keyboard/mouse action is simulated. [hosting.md](hosting.md) explains how it works, its limits, how to run it locally (with or without Docker), and how to deploy it to Render.
 
 ## Notes
 

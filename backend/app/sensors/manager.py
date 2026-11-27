@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from ..api.errors import AppError, conflict, not_found
 from .buffers import RingBuffer
+from .browser_device import BROWSER_PREFIX, BrowserSerial
 from .bus import SampleBus
 from .clock import ClockAlignment
 from .demo_device import DEMO_PREFIX, DemoSerial
@@ -66,11 +67,14 @@ class SensorSession:
     hand: str
     workspace: str
     simulated: bool
+    browser: bool = False
     demo_options: dict = field(default_factory=dict)
     status: str = "connecting"
     error: dict | None = None
     reader: StreamReader | None = None
     demo: DemoSerial | None = None
+    link: BrowserSerial | None = None
+    link_generation: int = 0
     buffer: RingBuffer = field(default_factory=RingBuffer)
     rates: RateTracker = field(default_factory=RateTracker)
     clock: ClockAlignment = field(default_factory=ClockAlignment)
@@ -167,8 +171,10 @@ class SensorManager:
     def owned_ports(self) -> dict[str, str]:
         return {s.port: s.sensor_id for s in self.sessions.values() if s.active}
 
-    def connect(self, port: str | None, baud: int, sensor_id: str, hand: str = "unassigned", simulated: bool = False, demo_options: dict | None = None) -> SensorSession:
+    def connect(self, port: str | None, baud: int, sensor_id: str, hand: str = "unassigned", simulated: bool = False, demo_options: dict | None = None, browser: bool = False) -> SensorSession:
         workspace = self.workspace_provider()
+        if simulated and browser:
+            raise AppError("invalid_transport", "A sensor is either simulated or relayed by the browser, not both", 422)
         if simulated and not sensor_id.startswith(DEMO_PREFIX):
             sensor_id = f"{DEMO_PREFIX}{sensor_id}"
         if not SENSOR_ID_RE.match(sensor_id):
@@ -179,10 +185,12 @@ class SensorManager:
             raise conflict("demo_mode_blocks_real_ports", "Demo Mode is on: only simulated (DEMO-*) sensors can connect. Turn Demo Mode off in Settings to use a real board.")
         if workspace == "real" and simulated:
             raise conflict("simulated_requires_demo_mode", "Simulated sensors are only available in Demo Mode.")
-        if not simulated and not port:
+        if not simulated and not browser and not port:
             raise AppError("port_required", "Select a COM port", 422)
         if simulated:
             port = f"demo://{sensor_id}"
+        elif browser:
+            port = f"{BROWSER_PREFIX}{sensor_id}"
         if not simulated and sensor_id.upper().startswith(DEMO_PREFIX):
             raise AppError("reserved_sensor_id", "IDs starting with DEMO- are reserved for simulated sensors", 422)
         with self.lock:
@@ -199,6 +207,7 @@ class SensorManager:
                 hand=hand,
                 workspace=workspace,
                 simulated=simulated,
+                browser=browser,
                 demo_options=dict(demo_options or {}),
             )
             self.sessions[sensor_id] = session
@@ -212,6 +221,10 @@ class SensorManager:
             demo = DemoSerial(**session.demo_options)
             session.demo = demo
             opener = lambda: demo
+        elif session.browser:
+            link = BrowserSerial()
+            session.link = link
+            opener = lambda: link
         else:
             port, baud = session.port, session.baud
             opener = lambda: self._open_serial(port, baud)
@@ -309,9 +322,33 @@ class SensorManager:
                 session.sensor_id = new_sensor_id
                 if session.simulated:
                     session.port = f"demo://{new_sensor_id}"
+                elif session.browser:
+                    session.port = f"{BROWSER_PREFIX}{new_sensor_id}"
                 self.sessions[new_sensor_id] = session
         self.publish_connections()
         return session
+
+    def attach_link(self, sensor_id: str) -> tuple[SensorSession, BrowserSerial, int]:
+        """A browser opened /ws/serial/{sensor_id}. The newest relay wins, so a reloaded tab or a second tab takes over."""
+        session = self.get(sensor_id)
+        if not session.browser:
+            raise conflict("not_a_browser_sensor", f"Sensor '{sensor_id}' is not relayed by a browser")
+        with self.lock:
+            if not session.active or session.link is None:
+                raise conflict("sensor_not_connected", f"Connect or reconnect {sensor_id} before relaying its data")
+            session.link_generation += 1
+            return session, session.link, session.link_generation
+
+    def feed_link(self, session: SensorSession, link: BrowserSerial, generation: int, data: bytes) -> bool:
+        """Passes relayed bytes on; False when this relay was replaced or the sensor stopped, so its socket should close."""
+        if session.link is not link or session.link_generation != generation or not session.active:
+            return False
+        return link.feed(data)
+
+    def detach_link(self, session: SensorSession, link: BrowserSerial, generation: int) -> None:
+        with self.lock:
+            if session.link is link and session.link_generation == generation:
+                link.mark_lost()
 
     def _on_samples(self, reader: StreamReader, session: SensorSession, batch: list[Sample]) -> None:
         if session.reader is not reader:
@@ -376,14 +413,19 @@ class SensorManager:
                 self.activity.error("sensor", f"{sid} could not open {session.port}: {message}", sensor_id=sid, error=session.error)
                 self._notify("open_failed", sid, data)
         elif event == "lost":
-            retry = bool(self.auto_reconnect_provider()) and not session.user_disconnected
+            # Only the browser can reopen a board it relays, so a browser sensor waits for Reconnect.
+            retry = bool(self.auto_reconnect_provider()) and not session.user_disconnected and not session.browser
             session.status = "reconnecting" if retry else "disconnected"
             session.auto_reconnecting = retry
             session.reconnect_attempts = 0
             session.error = data.get("error")
             session.disconnects += 1
-            follow_up = "reconnecting automatically" if retry else "use Reconnect on Sensor Connections, or turn on Auto-reconnect in Settings"
-            self.activity.warning("sensor", f"{sid} lost its USB connection; {follow_up}", sensor_id=sid, error=session.error)
+            if session.browser:
+                message = f"{sid}: the browser stopped relaying the board; click Reconnect to choose it again"
+            else:
+                follow_up = "reconnecting automatically" if retry else "use Reconnect on Sensor Connections, or turn on Auto-reconnect in Settings"
+                message = f"{sid} lost its USB connection; {follow_up}"
+            self.activity.warning("sensor", message, sensor_id=sid, error=session.error)
             self._notify("lost", sid, data)
             if retry:
                 self._schedule_reconnect(session)
@@ -467,6 +509,7 @@ class SensorManager:
             "hand": session.hand,
             "workspace": session.workspace,
             "simulated": session.simulated,
+            "browser": session.browser,
             "status": session.status,
             "error": session.error,
             "reconnecting": session.auto_reconnecting,
